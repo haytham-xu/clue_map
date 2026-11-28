@@ -101,7 +101,7 @@ public actor WorkspaceRepository {
         lastDiskData = data
     }
 
-    private static let readableSchemaVersions: Set<Int> = [1, 2, 3, 4, 5, 6, WorkspaceDocument.currentSchemaVersion]
+    private static let readableSchemaVersions = Set(1...WorkspaceDocument.currentSchemaVersion)
 
     private static func validate(_ document: WorkspaceDocument) throws {
         guard document.schemaVersion == WorkspaceDocument.currentSchemaVersion else {

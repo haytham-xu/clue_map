@@ -14,22 +14,40 @@ public enum ContentKind: String, Codable, CaseIterable, Sendable {
     case text, link, image, video
 }
 
+public enum LinkDisplayMode: String, Codable, CaseIterable, Sendable {
+    case link, preview
+}
+
 public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var kind: ContentKind
     public var text: String
     public var url: String
     public var assetID: String?
+    public var linkDisplayMode: LinkDisplayMode
 
     public init(
         id: UUID = UUID(), kind: ContentKind, text: String = "",
-        url: String = "", assetID: String? = nil
+        url: String = "", assetID: String? = nil, linkDisplayMode: LinkDisplayMode = .link
     ) {
         self.id = id
         self.kind = kind
         self.text = text
         self.url = url
         self.assetID = assetID
+        self.linkDisplayMode = linkDisplayMode
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        kind = try values.decode(ContentKind.self, forKey: .kind)
+        text = try values.decode(String.self, forKey: .text)
+        url = try values.decode(String.self, forKey: .url)
+        assetID = try values.decodeIfPresent(String.self, forKey: .assetID)
+        linkDisplayMode = try values.decodeIfPresent(LinkDisplayMode.self, forKey: .linkDisplayMode) ?? .link
     }
 }
 
@@ -290,7 +308,7 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 7
+    public static let currentSchemaVersion = 8
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

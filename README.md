@@ -15,6 +15,12 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 - Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
 - The right connection inspector disappears completely when closed. It never opens a modal sheet.
 
+## Link previews
+
+Each link block offers **Link** and **Preview** in the card editor. Link keeps the display name and opens the default browser. Preview shows the page title, up to three lines of its description, its source and an available small cover image. Clicking a preview opens the original link in the browser, including a saved heading fragment. Both Content and Details support previews.
+
+Preview loads asynchronously when selected and is cached locally. Reopening the board reuses the saved preview; **Refresh** in the editor fetches it again. Missing descriptions or images are omitted. Failed loads keep the ordinary clickable link; failed refreshes retain the saved preview. Page-provided metadata is used, so login-protected pages and sites without suitable metadata may have limited previews. Existing links remain in Link mode until changed.
+
 ## Connections
 
 Connections are undirected and unlabeled.
@@ -66,4 +72,4 @@ Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CL
 
 ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
 
-Schema 7 reads versions 1–6, adds manual card height, independent Free guides and video blocks, and preserves cards and relationships. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+Schema 8 reads versions 1–7 and adds a per-block link display mode. Existing links default to Link; card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers are separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.

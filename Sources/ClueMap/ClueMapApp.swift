@@ -37,7 +37,8 @@ struct ClueMapApp: App {
     init() {
         let options = LaunchOptions.current()
         self.options = options
-        _store = StateObject(wrappedValue: AppStore(directoryURL: options.directoryURL))
+        let previewFetcher: any LinkPreviewFetching = options.smokeTest ? PreviewSmokeFetcher() : LinkPreviewFetcher()
+        _store = StateObject(wrappedValue: AppStore(directoryURL: options.directoryURL, previewFetcher: previewFetcher))
     }
 
     var body: some Scene {

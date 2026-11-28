@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-previews") {
+            await runPreviewChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-editor") {
             await runEditorChecks(store: store, reportURL: reportURL)
             return
@@ -68,6 +72,12 @@ enum AppSmokeTest {
                 await settle()
                 if let from = canvas.portPoint(for: source, port: .right),
                    let to = canvas.portPoint(for: target, port: .left), let targetRect = canvas.cardBounds[target] {
+                    if !canvas.bounds.contains(canvasView.worldToView(from)) || !canvas.bounds.contains(canvasView.worldToView(to)) {
+                        canvasView.setZoom(0.7)
+                        canvasView.focus(center: MapPoint(x: (from.x + to.x) / 2, y: (from.y + to.y) / 2))
+                        await settle()
+                    }
+                    let endpointsBeforeConnect = canvas.routedLines.mapValues { [$0.first, $0.last] }
                     let bodyPoint = CGPoint(x: targetRect.midX, y: targetRect.minY + 24)
                     checks["source_dot_native_hit_target"] = canvas.hitTest(canvasView.worldToView(from)) === canvas
                     canvas.mouseDown(with: try mouse(.leftMouseDown, at: from, viewport: canvasView, window: window))
@@ -80,7 +90,7 @@ enum AppSmokeTest {
                     let created = store.currentBoard?.connections.first { $0.connects(source, target) }
                     checks["native_gesture_binds_both_chosen_ports"] = created?.a == source && created?.aPort == .right && created?.bPort == .left
                     await settle()
-                    checks["new_connection_keeps_existing_endpoints"] = first.connections.allSatisfy { canvas.routedLines[$0.id].map { [$0.first, $0.last] } == initialEndpoints[$0.id] }
+                    checks["new_connection_keeps_existing_endpoints"] = first.connections.allSatisfy { canvas.routedLines[$0.id].map { [$0.first, $0.last] } == endpointsBeforeConnect[$0.id] }
                     store.undo()
                 }
             }
@@ -234,6 +244,8 @@ enum AppSmokeTest {
                                         imageID: imageID, reportURL: reportURL, checks: &checks)
             try await checkEditingResizeAndVideo(store: store, canvasView: canvasView, window: window,
                                                  reportURL: reportURL, checks: &checks)
+            try await checkLinkPreviews(store: store, canvasView: canvasView, window: window,
+                                        reportURL: reportURL, checks: &checks)
             await store.flush()
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
@@ -245,6 +257,122 @@ enum AppSmokeTest {
     }
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
+
+    private static func runPreviewChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let root = window.contentView, let canvas = findCanvas(in: root) else { throw SmokeError("No native preview test window") }
+            try await checkLinkPreviews(store: store, canvasView: canvas, window: window, reportURL: reportURL, checks: &checks)
+            await store.flush()
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let result: [String: Any] = ["success": success, "checks": checks, "messages": messages]
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        }
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
+    private static func checkLinkPreviews(store: AppStore, canvasView: ClueCanvasScrollView, window: NSWindow,
+        reportURL: URL, checks: inout [String: Bool]) async throws {
+        store.createBoard(name: "Link previews")
+        canvasView.setZoom(1)
+        canvasView.focus(center: MapPoint(x: 0, y: 50))
+        let block = ContentBlock(kind: .link, text: "Project overview", url: PreviewSmokeFetcher.articleURL.absoluteString)
+        guard let cardID = store.createCard(at: MapPoint(x: -230, y: 0), blocks: [block], header: "Website context") else {
+            throw SmokeError("Could not create a link preview fixture")
+        }
+        await settle()
+        let canvas = canvasView.canvas
+        let initialBounds = try require(canvas.cardBounds[cardID], "No basic link card bounds")
+        checks["plain_link_does_not_load_preview"] = store.linkPreviews.state(for: block.url).snapshot == nil
+        store.editCard(cardID)
+        await settle()
+        guard let editor = cardEditorWindow(excluding: window), let editorRoot = editor.contentView,
+              let mode = nativeViews(NSSegmentedControl.self, in: editorRoot).first(where: {
+                  $0.segmentCount == 2 && $0.label(forSegment: 0) == "Link"
+              }), let action = mode.action else { throw SmokeError("No Link / Preview mode control") }
+        mode.selectedSegment = 1
+        NSApp.sendAction(action, to: mode.target, from: mode)
+        await settle()
+        let loaded = store.linkPreviews.state(for: block.url)
+        checks["preview_mode_loads_title_and_summary"] = loaded.snapshot?.metadata.title == "A clearer view of your project"
+            && loaded.snapshot?.metadata.summary?.isEmpty == false
+        checks["preview_cover_is_managed_locally"] = loaded.snapshot?.imageAssetID.flatMap { try? store.assets.url(for: $0) } != nil
+        checks["preview_editor_has_native_refresh"] = findButton(in: editorRoot, identifier: "clue-map-link-refresh-" + block.id.uuidString) != nil
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-preview-editor.png"), window: editor)
+        guard let done = findButton(in: editorRoot, identifier: "clue-map-editor-done") else { throw SmokeError("No preview editor Done button") }
+        done.performClick(nil)
+        await settle()
+        checks["preview_mode_saves_on_card"] = store.currentBoard?.cards.first?.content.first?.linkDisplayMode == .preview
+        checks["preview_updates_natural_card_height"] = (canvas.cardBounds[cardID]?.height ?? 0) > initialBounds.height + 35
+        let previewButton = findButton(in: canvas, identifier: "clue-map-link-preview-" + block.id.uuidString)
+        checks["preview_card_has_browser_link_hit_target"] = previewButton.map { button in
+            let point = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: canvas)
+            return canvas.hitTest(point) === button && button.bounds.width > 150
+        } ?? false
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        store.editCard(cardID)
+        await settle()
+        guard let refreshEditor = cardEditorWindow(excluding: window), let refreshRoot = refreshEditor.contentView,
+              let refresh = findButton(in: refreshRoot, identifier: "clue-map-link-refresh-" + block.id.uuidString) else {
+            if let panel = cardEditorWindow(excluding: window) {
+                try? screenshot(to: reportURL.appendingPathComponent("clue-map-preview-reopen-failure.png"), window: panel)
+            }
+            throw SmokeError("No native preview refresh action (editor: \(store.editor != nil), active: \(NSApp.isActive), mode: \(store.currentBoard?.cards.first?.content.first?.linkDisplayMode.rawValue ?? "missing"))")
+        }
+        refresh.performClick(nil)
+        await settle()
+        checks["preview_refresh_replaces_cached_metadata"] = store.linkPreviews.state(for: block.url).snapshot?.metadata.title == "Project context, updated"
+        findButton(in: refreshRoot, identifier: "clue-map-editor-done")?.performClick(nil)
+        await settle()
+        let detailsBlock = ContentBlock(kind: .link, text: "Title only", url: PreviewSmokeFetcher.titleOnlyURL.absoluteString,
+                                       linkDisplayMode: .preview)
+        guard let detailsID = store.createCard(at: MapPoint(x: 230, y: 0), header: "Details preview"),
+              var detailsCard = store.currentBoard?.cards.first(where: { $0.id == detailsID }) else {
+            throw SmokeError("Could not create details preview")
+        }
+        detailsCard.content = [ContentBlock(kind: .text, text: "Page previews work in Content and Details.")]
+        detailsCard.details = [detailsBlock]
+        store.saveCard(detailsCard)
+        await settle()
+        let shellBefore = canvas.cardBounds[detailsID]
+        let portsBefore = ConnectionPort.allCases.compactMap { canvas.portPoint(for: detailsID, port: $0) }
+        store.toggleDetails(detailsID)
+        await settle()
+        let titleOnly = store.linkPreviews.state(for: detailsBlock.url).snapshot
+        checks["preview_omits_missing_summary_and_cover"] = titleOnly?.metadata.title == "A useful page title"
+            && titleOnly?.metadata.summary == nil && titleOnly?.imageAssetID == nil
+        checks["details_preview_does_not_change_shell_or_ports"] = canvas.cardBounds[detailsID] == shellBefore
+            && ConnectionPort.allCases.compactMap { canvas.portPoint(for: detailsID, port: $0) } == portsBefore
+        let failedBlock = ContentBlock(kind: .link, text: "Original page", url: PreviewSmokeFetcher.unavailableURL.absoluteString,
+                                      linkDisplayMode: .preview)
+        _ = store.createCard(at: MapPoint(x: 230, y: 260), blocks: [failedBlock], header: "Available as a link")
+        await settle()
+        let failed = store.linkPreviews.state(for: failedBlock.url)
+        checks["preview_failure_preserves_link_and_finishes_loading"] = failed.snapshot == nil && failed.error != nil && !failed.isLoading
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-preview-board.png"))
+        canvasView.setZoom(1.65)
+        canvasView.focus(center: MapPoint(x: -230, y: 0))
+        await settle()
+        checks["preview_zoom_keeps_loaded_metadata"] = store.linkPreviews.state(for: block.url).snapshot?.metadata.title == "Project context, updated"
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-preview-zoom.png"))
+        let restored = LinkPreviewStore(repository: LinkPreviewRepository(
+            directoryURL: store.repository.directoryURL.appendingPathComponent("LinkPreviews", isDirectory: true),
+            assets: store.assets, fetcher: PreviewSmokeFetcher()))
+        await restored.load(block.url)
+        checks["preview_cache_survives_repository_reopen"] = restored.state(for: block.url).snapshot == store.linkPreviews.state(for: block.url).snapshot
+    }
+
+    private static func require<Value>(_ value: Value?, _ message: String) throws -> Value {
+        guard let value else { throw SmokeError(message) }
+        return value
+    }
 
     private static func endpointsMatch(canvas: ClueCanvasDocumentView, board: ClueBoard) -> Bool {
         board.connections.filter { $0.type == .anchored && $0.hasBoundPorts }.allSatisfy { connection in

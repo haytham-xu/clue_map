@@ -60,7 +60,7 @@ struct CardEditorPresenter: NSViewRepresentable {
             editor.setAccessibilityLabel("Card editor")
             let hosting = NSHostingView(rootView: CardEditor(card: request.card, assets: store.assets,
                 save: store.saveCard, reportError: { [weak store] in store?.errorMessage = $0 },
-                close: { [weak self] in self?.dismissEditor() }, height: size.height))
+                close: { [weak self] in self?.dismissEditor() }, height: size.height, linkPreviews: store.linkPreviews))
             hosting.wantsLayer = true
             hosting.layer?.cornerRadius = 14
             hosting.layer?.masksToBounds = true

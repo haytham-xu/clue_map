@@ -157,7 +157,7 @@ struct MainView: View {
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
-                        openLink: store.openLink, openImage: store.openImage))
+                        openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews))
                 }, newConnectionType: store.newConnectionType)
             if board.cards.isEmpty {
                 VStack(spacing: 16) {

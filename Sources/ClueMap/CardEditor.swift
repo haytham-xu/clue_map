@@ -8,14 +8,17 @@ struct CardEditor: View {
     @StateObject private var session: CardDraftSession
     @FocusState private var focusedBlockID: UUID?
     let assets: AssetRepository
+    private let linkPreviews: LinkPreviewStore?
     private let closeAction: (() -> Void)?
     private let editorHeight: CGFloat
 
     init(card: ClueCard, assets: AssetRepository, save: @escaping (ClueCard) -> Void,
-         reportError: @escaping (String) -> Void = { _ in }, close: (() -> Void)? = nil, height: CGFloat = 730) {
+         reportError: @escaping (String) -> Void = { _ in }, close: (() -> Void)? = nil, height: CGFloat = 730,
+         linkPreviews: LinkPreviewStore? = nil) {
         _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card, namespace: assets.directoryURL.absoluteString,
                                                                     reportError: reportError, save: save))
         self.assets = assets
+        self.linkPreviews = linkPreviews
         closeAction = close
         editorHeight = height
     }
@@ -73,7 +76,7 @@ struct CardEditor: View {
             }
             ForEach(items) { block in
                 let blockID = block.wrappedValue.id
-                EditorBlockRow(block: block, assets: assets, focusedBlockID: $focusedBlockID,
+                EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, focusedBlockID: $focusedBlockID,
                     moveUp: { move(blockID, in: items, offset: -1) },
                     moveDown: { move(blockID, in: items, offset: 1) },
                     remove: { items.wrappedValue.removeAll { $0.id == blockID } })
@@ -161,6 +164,7 @@ struct CardEditor: View {
 private struct EditorBlockRow: View {
     @Binding var block: ContentBlock
     let assets: AssetRepository
+    let linkPreviews: LinkPreviewStore?
     let focusedBlockID: FocusState<UUID?>.Binding
     let moveUp: () -> Void
     let moveDown: () -> Void
@@ -197,13 +201,68 @@ private struct EditorBlockRow: View {
                 .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
         case .link:
             TextField("Display name (optional)", text: $block.text).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("clue-map-link-name-\(block.id.uuidString)")
             TextField("https://…", text: $block.url).textFieldStyle(.roundedBorder)
                 .focused(focusedBlockID, equals: block.id)
+                .accessibilityIdentifier("clue-map-link-url-\(block.id.uuidString)")
+            HStack(spacing: 10) {
+                Picker("Link display", selection: $block.linkDisplayMode) {
+                    Text("Link").tag(LinkDisplayMode.link)
+                    Text("Preview").tag(LinkDisplayMode.preview)
+                }.pickerStyle(.segmented).labelsHidden()
+                    .accessibilityLabel("Link display mode")
+                    .accessibilityIdentifier("clue-map-link-mode-\(block.id.uuidString)")
+                if block.linkDisplayMode == .preview, let linkPreviews {
+                    LinkPreviewRefreshButton(block: block, linkPreviews: linkPreviews)
+                }
+            }
+            if block.linkDisplayMode == .preview, let linkPreviews {
+                LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews,
+                    openLink: { rawURL in
+                        if let url = AppStore.previewURL(rawURL) { NSWorkspace.shared.open(url) }
+                    }, loadDelay: .milliseconds(400))
+                LinkPreviewEditorStatus(block: block, linkPreviews: linkPreviews)
+            }
         case .image:
             if let id = block.assetID { AssetThumbnail(assetID: id, assets: assets, height: 160) }
         case .video:
             if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: 180) }
         }
+    }
+}
+
+private struct LinkPreviewRefreshButton: View {
+    let block: ContentBlock
+    @ObservedObject var linkPreviews: LinkPreviewStore
+
+    var body: some View {
+        let state = linkPreviews.state(for: block.url)
+        EditorActionButton(title: "Refresh", symbol: "arrow.clockwise",
+            identifier: "clue-map-link-refresh-\(block.id.uuidString)", label: "Refresh link preview",
+            enabled: !state.isLoading && LinkPreviewURL.normalized(block.url) != nil) {
+                let rawURL = block.url
+                Task { await linkPreviews.load(rawURL, refresh: true) }
+            }.fixedSize()
+    }
+}
+
+private struct LinkPreviewEditorStatus: View {
+    let block: ContentBlock
+    @ObservedObject var linkPreviews: LinkPreviewStore
+
+    var body: some View {
+        let state = linkPreviews.state(for: block.url)
+        Group {
+            if state.error != nil {
+                Text(state.snapshot == nil ? "Preview unavailable. Open the link or try Refresh."
+                     : "Could not refresh. The saved preview is still available.")
+            } else if state.isLoading, state.snapshot != nil {
+                Text("Loading preview…")
+            } else if let snapshot = state.snapshot {
+                Text("Saved preview").help(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))
+            }
+        }.font(.system(size: 11)).foregroundStyle(.secondary)
+            .accessibilityIdentifier("clue-map-link-preview-status-\(block.id.uuidString)")
     }
 }
 

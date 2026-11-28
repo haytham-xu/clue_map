@@ -24,6 +24,7 @@ struct ClueCardView: View {
     let toggleDetails: () -> Void
     let openLink: (String) -> Void
     let openImage: (String) -> Void
+    var linkPreviews: LinkPreviewStore? = nil
     @Environment(\.clueMapRenderScale) private var scale
     @Environment(\.clueMapCardSection) private var section
 
@@ -150,15 +151,9 @@ struct ClueCardView: View {
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
         case .link:
-            Button { openLink(block.url) } label: {
-                HStack(alignment: .top, spacing: 8 * scale) {
-                    Image(systemName: "link").font(.system(size: 11 * scale)).padding(.top, 2 * scale)
-                    Text(block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
-                        .font(.system(size: 12 * scale, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Image(systemName: "arrow.up.right").font(.system(size: 9 * scale)).foregroundStyle(.tertiary)
-                }.foregroundStyle(Color.accentColor)
-            }.buttonStyle(.plain)
+            if block.linkDisplayMode == .preview, let linkPreviews {
+                LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
+            } else { PlainLinkBlockView(block: block, openLink: openLink) }
         case .image:
             if let assetID = block.assetID {
                 AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight ?? MapTheme.imageHeight * scale,

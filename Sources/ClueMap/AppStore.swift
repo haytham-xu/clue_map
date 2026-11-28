@@ -30,6 +30,7 @@ final class AppStore: ObservableObject {
 
     let assets: AssetRepository
     let repository: WorkspaceRepository
+    let linkPreviews: LinkPreviewStore
     private var saveTask: Task<Void, Never>?
     private var pendingImports: [UUID: Task<Void, Never>] = [:]
     private var revision = 0
@@ -52,9 +53,13 @@ final class AppStore: ObservableObject {
     private var connectionGestureActive = false
     private(set) var visibleCenter = MapPoint(x: 0, y: 0)
 
-    init(directoryURL: URL) {
+    init(directoryURL: URL, previewFetcher: any LinkPreviewFetching = LinkPreviewFetcher()) {
         repository = WorkspaceRepository(directoryURL: directoryURL)
-        assets = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
+        let assetRepository = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
+        assets = assetRepository
+        linkPreviews = LinkPreviewStore(repository: LinkPreviewRepository(
+            directoryURL: directoryURL.appendingPathComponent("LinkPreviews", isDirectory: true),
+            assets: assetRepository, fetcher: previewFetcher))
     }
 
     static func defaultDirectory() -> URL {
@@ -492,6 +497,16 @@ final class AppStore: ObservableObject {
         return url
     }
 
+    static func previewURL(_ value: String) -> URL? {
+        if let original = webURL(value) { return original }
+        guard let normalized = LinkPreviewURL.normalized(value),
+              var components = URLComponents(url: normalized, resolvingAgainstBaseURL: false) else { return nil }
+        // Fragments do not distinguish cached pages, but must survive opening
+        // a link to a specific wiki heading in the user's browser.
+        components.fragment = URLComponents(string: value.trimmingCharacters(in: .whitespacesAndNewlines))?.fragment
+        return components.url
+    }
+
     func openLink(_ value: String) {
         guard let url = Self.webURL(value) else { errorMessage = "Enter a complete URL."; return }
         NSWorkspace.shared.open(url)
@@ -517,7 +532,11 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func prepareForTermination() { isClosing = true; editor = nil }
+    func prepareForTermination() {
+        isClosing = true
+        editor = nil
+        linkPreviews.cancelPendingLoads()
+    }
     func cancelTermination() { isClosing = false }
 
     private func appendImported(_ blocks: [ContentBlock], at point: MapPoint?, into cardID: UUID?, boardID: UUID) {
