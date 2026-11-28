@@ -1,0 +1,69 @@
+# Clue Map
+
+A native macOS clue board for connecting text, links, images and videos. Built with SwiftUI and AppKit; data and media copies stay local.
+
+Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed under [MIT](LICENSE).
+
+## Workspace
+
+- Create and switch between separate boards.
+- Cards display only populated title, content and details sections. Content and details support ordered text, links, images and videos.
+- Adding media creates a compact card without a title or details. Single-click to edit; clicking outside saves and closes. Only Cancel discards changes. Pending imports finish before saving a closing editor.
+- Images do not open on click and have no filename/caption row. Links show their display name only. Video plays inline with native controls; local MP4/MOV and other native-supported codecs are accepted, without autoplay.
+- Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and Undo reverses one resize gesture. Single media scales to fit; long content scrolls within a manually sized card.
+- Drag headers, or the top edge of an untitled card, to arrange clues. Pan and zoom in an unbounded canvas.
+- Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
+- The right connection inspector disappears completely when closed. It never opens a modal sheet.
+
+## Connections
+
+Connections are undirected and unlabeled.
+
+- **Free** follows card edges and stays straight when the path is clear. Obstructions produce broad, smooth curved detours. Start from a source dot and drop on the destination card.
+- **Anchored** uses Top, Right, Bottom or Left midpoint anchors. Connect dot to dot. Both sides are editable in the inspector; routing keeps the choices while cards move.
+
+New connections start as Free. Select or double-click a line to open the inspector and change it to Anchored. Edit type, sides, straight/curve/polyline shape, width, color, opacity and solid/dashed/long-dash/dotted strokes. Changes appear immediately and save automatically. A slider gesture forms one undo step; color changes are coalesced.
+
+Width uses a logarithmic slider with magnetic recommendations at 1, 1.5, 2, 3, 4 and 6. Hold Option while dragging to bypass snapping, enter an exact value, or use the 0.1 stepper. Pattern options show stroke samples. Start and end can independently use None, Arrow, Dot or Diamond markers.
+
+Select any Anchored shape to expose controls along its path. Drag horizontal lanes vertically and vertical lanes horizontally. Near-zero segments merge on release, removing redundant controls while preserving the chosen endpoint sides. Reset route is always available directly below the source/target names. Select a Free line and drag its control points to choose a shorter or preferred route. Safe curve adjustments appear during the drag; changing sides around an obstacle uses a coalesced background route. The last safe curve remains visible until the new route is ready. Free guides and Anchored guides are stored independently.
+
+Old connections without saved anchors become Free. There is no binding queue or locked endpoint state. Switching to Anchored restores saved sides or starts with Right/Left defaults, which can be edited immediately. Expanded details never contribute to anchor height.
+
+Lines can cross. Normal non-overlapping layouts avoid card shell interiors. Details never alter route geometry and may cover a line. Overlapping shells can make routing impossible; the app preserves positions and keeps content above lines.
+
+## Shortcuts
+
+| Shortcut | Action |
+| --- | --- |
+| Command-N | New card |
+| Shift-Command-N | New board |
+| Command-V | Paste |
+| Shift-Command-V | Paste as new card |
+| Command-Z / Shift-Command-Z | Undo / redo |
+| Delete | Delete selection |
+| Space + drag | Pan |
+| Escape | Cancel connection creation |
+
+## Build
+
+Requires macOS 14+ and Swift 6 with a macOS SDK.
+
+    swift build
+    swift test
+    scripts/build-app.sh
+    open "dist/Clue Map.app"
+
+The script accepts an output directory and ad hoc signs an app for the current architecture. CLUE_MAP_BUILD_BUFFER controls intermediate icon resources; CLUE_MAP_TEST_ROOT controls test assets.
+
+Opt-in native integration tests require isolated directories:
+
+    "dist/Clue Map.app/Contents/MacOS/ClueMap" --smoke-test --data-dir ./test-data --report-dir ./test-report
+
+Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CLUE_MAP_DATA_DIR overrides the normal system Application Support location.
+
+## Data and architecture
+
+ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
+
+Schema 7 reads versions 1–6, adds manual card height, independent Free guides and video blocks, and preserves cards and relationships. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.

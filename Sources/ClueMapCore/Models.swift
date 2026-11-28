@@ -1,0 +1,307 @@
+import Foundation
+
+public struct MapPoint: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double = 0, y: Double = 0) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public enum ContentKind: String, Codable, CaseIterable, Sendable {
+    case text, link, image, video
+}
+
+public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var kind: ContentKind
+    public var text: String
+    public var url: String
+    public var assetID: String?
+
+    public init(
+        id: UUID = UUID(), kind: ContentKind, text: String = "",
+        url: String = "", assetID: String? = nil
+    ) {
+        self.id = id
+        self.kind = kind
+        self.text = text
+        self.url = url
+        self.assetID = assetID
+    }
+}
+
+public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
+    public static let defaultWidth: Double = 320
+    public static let widthRange: ClosedRange<Double> = 160...1200
+    public static let heightRange: ClosedRange<Double> = 44...1600
+
+    public var id: UUID
+    public var header: String
+    public var content: [ContentBlock]
+    public var details: [ContentBlock]
+    public var position: MapPoint
+    public var isDetailsExpanded: Bool
+    public var width: Double
+    /// Nil preserves natural content sizing; a drag sets an explicit shell size.
+    public var height: Double?
+
+    public init(
+        id: UUID = UUID(), header: String, content: [ContentBlock] = [],
+        details: [ContentBlock] = [], position: MapPoint = MapPoint(),
+        isDetailsExpanded: Bool = false, width: Double = ClueCard.defaultWidth,
+        height: Double? = nil
+    ) {
+        self.id = id
+        self.header = header
+        self.content = content
+        self.details = details
+        self.position = position
+        self.isDetailsExpanded = isDetailsExpanded
+        self.width = width
+        self.height = height
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, header, content, details, position, isDetailsExpanded, width, height
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        header = try values.decode(String.self, forKey: .header)
+        content = try values.decode([ContentBlock].self, forKey: .content)
+        details = try values.decode([ContentBlock].self, forKey: .details)
+        position = try values.decode(MapPoint.self, forKey: .position)
+        isDetailsExpanded = try values.decode(Bool.self, forKey: .isDetailsExpanded)
+        width = try values.decode(Double.self, forKey: .width)
+        height = try values.decodeIfPresent(Double.self, forKey: .height)
+    }
+}
+
+public enum ConnectionStyle: String, Codable, CaseIterable, Sendable {
+    case straight, curve, polyline
+}
+
+/// Endpoint behavior is independent of the visible shape of an anchored line.
+public enum ConnectionType: String, Codable, CaseIterable, Sendable {
+    case free, anchored
+}
+
+public struct ConnectionColor: Codable, Equatable, Sendable {
+    public var red: Double
+    public var green: Double
+    public var blue: Double
+
+    public static let accent = ConnectionColor(red: 0.72, green: 0.31, blue: 0.29)
+
+    public init(red: Double, green: Double, blue: Double) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public var isValid: Bool {
+        [red, green, blue].allSatisfy { $0.isFinite && (0...1).contains($0) }
+    }
+}
+
+/// Patterns supported directly by native stroked paths. Rounded caps render
+/// the short segments in the dotted pattern as circular dots.
+public enum ConnectionPattern: String, Codable, CaseIterable, Sendable {
+    case solid, dashed, longDashed, dotted
+
+    public var dashLengths: [Double] {
+        switch self {
+        case .solid: []
+        case .dashed: [4, 5]
+        case .longDashed: [12, 6]
+        case .dotted: [0.01, 5]
+        }
+    }
+}
+
+public enum ConnectionMarker: String, Codable, CaseIterable, Sendable {
+    case none, arrow, dot, diamond
+}
+
+public struct ConnectionAppearance: Codable, Equatable, Sendable {
+    public var width: Double
+    public var color: ConnectionColor
+    public var opacity: Double
+    public var pattern: ConnectionPattern
+    public var startMarker: ConnectionMarker
+    public var endMarker: ConnectionMarker
+
+    public static let widthRange: ClosedRange<Double> = 0.5...12
+    public static let standard = ConnectionAppearance()
+    public static let freeDefault = ConnectionAppearance(opacity: 0.30, pattern: .dashed)
+
+    public init(
+        width: Double = 1.65, color: ConnectionColor = .accent,
+        opacity: Double = 0.67, pattern: ConnectionPattern = .solid,
+        startMarker: ConnectionMarker = .none, endMarker: ConnectionMarker = .none
+    ) {
+        self.width = width
+        self.color = color
+        self.opacity = opacity
+        self.pattern = pattern
+        self.startMarker = startMarker
+        self.endMarker = endMarker
+    }
+
+    private enum CodingKeys: String, CodingKey { case width, color, opacity, pattern, startMarker, endMarker }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        width = try values.decode(Double.self, forKey: .width)
+        color = try values.decode(ConnectionColor.self, forKey: .color)
+        opacity = try values.decode(Double.self, forKey: .opacity)
+        pattern = try values.decode(ConnectionPattern.self, forKey: .pattern)
+        startMarker = try values.decodeIfPresent(ConnectionMarker.self, forKey: .startMarker) ?? .none
+        endMarker = try values.decodeIfPresent(ConnectionMarker.self, forKey: .endMarker) ?? .none
+    }
+
+    public var isValid: Bool {
+        width.isFinite && Self.widthRange.contains(width)
+            && opacity.isFinite && (0...1).contains(opacity) && color.isValid
+    }
+
+    /// Keep rounded dash caps from merging when the user increases thickness.
+    public var dashLengths: [Double] {
+        let scale = max(1, width / Self.standard.width)
+        return pattern.dashLengths.map { $0 * scale }
+    }
+}
+
+/// The four user-selectable, fixed midpoint anchors on a container's base shell.
+public enum ConnectionPort: String, Codable, CaseIterable, Sendable {
+    case top, right, bottom, left
+}
+
+public struct Connection: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var a: UUID
+    public var b: UUID
+    public var style: ConnectionStyle
+    public var type: ConnectionType
+    public var aPort: ConnectionPort?
+    public var bPort: ConnectionPort?
+    public var appearance: ConnectionAppearance
+    public var waypoints: [MapPoint]
+    public var freeWaypoints: [MapPoint]
+
+    public init(
+        id: UUID = UUID(), a: UUID, b: UUID, style: ConnectionStyle = .polyline,
+        aPort: ConnectionPort? = nil, bPort: ConnectionPort? = nil,
+        appearance: ConnectionAppearance? = nil, type: ConnectionType? = nil,
+        waypoints: [MapPoint] = [], freeWaypoints: [MapPoint] = []
+    ) {
+        self.id = id
+        self.a = a
+        self.b = b
+        self.style = style
+        let routingType = type ?? (aPort != nil && bPort != nil ? .anchored : .free)
+        self.type = routingType
+        self.aPort = routingType == .anchored ? aPort ?? .right : aPort
+        self.bPort = routingType == .anchored ? bPort ?? .left : bPort
+        self.appearance = appearance ?? (routingType == .free ? .freeDefault : .standard)
+        self.waypoints = waypoints
+        self.freeWaypoints = freeWaypoints
+    }
+
+    public var hasBoundPorts: Bool { aPort != nil && bPort != nil }
+
+    private enum CodingKeys: String, CodingKey { case id, a, b, style, type, aPort, bPort, appearance, waypoints, freeWaypoints }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        a = try container.decode(UUID.self, forKey: .a)
+        b = try container.decode(UUID.self, forKey: .b)
+        let rawStyle = try container.decodeIfPresent(String.self, forKey: .style) ?? ConnectionStyle.polyline.rawValue
+        if rawStyle == "free" {
+            style = .straight
+        } else if let decodedStyle = ConnectionStyle(rawValue: rawStyle) {
+            style = decodedStyle
+        } else {
+            throw DecodingError.dataCorruptedError(forKey: .style, in: container, debugDescription: "Unknown connection shape")
+        }
+        aPort = try container.decodeIfPresent(ConnectionPort.self, forKey: .aPort)
+        bPort = try container.decodeIfPresent(ConnectionPort.self, forKey: .bPort)
+        type = try container.decodeIfPresent(ConnectionType.self, forKey: .type)
+            ?? (rawStyle == "free" || aPort == nil || bPort == nil ? .free : .anchored)
+        if type == .anchored {
+            aPort = aPort ?? .right
+            bPort = bPort ?? .left
+        }
+        appearance = try container.decodeIfPresent(ConnectionAppearance.self, forKey: .appearance)
+            ?? (type == .free ? .freeDefault : .standard)
+        waypoints = try container.decodeIfPresent([MapPoint].self, forKey: .waypoints) ?? []
+        freeWaypoints = try container.decodeIfPresent([MapPoint].self, forKey: .freeWaypoints) ?? []
+    }
+
+    public func connects(_ first: UUID, _ second: UUID) -> Bool {
+        (a == first && b == second) || (a == second && b == first)
+    }
+}
+
+public struct CanvasViewport: Codable, Equatable, Sendable {
+    public var origin: MapPoint
+    public var magnification: Double
+    /// Schema 1 recorded the top-left scroll position. New cameras record the
+    /// world point at the centre of the view; old values are converted after layout.
+    public var isCentered: Bool
+
+    public init(origin: MapPoint = MapPoint(), magnification: Double = 1, isCentered: Bool = true) {
+        self.origin = origin
+        self.magnification = magnification
+        self.isCentered = isCentered
+    }
+
+    private enum CodingKeys: String, CodingKey { case origin, magnification, isCentered }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        origin = try container.decode(MapPoint.self, forKey: .origin)
+        magnification = try container.decode(Double.self, forKey: .magnification)
+        isCentered = try container.decodeIfPresent(Bool.self, forKey: .isCentered) ?? false
+    }
+}
+
+public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var name: String
+    public var cards: [ClueCard]
+    public var connections: [Connection]
+    public var viewport: CanvasViewport
+
+    public init(
+        id: UUID = UUID(), name: String, cards: [ClueCard] = [],
+        connections: [Connection] = [], viewport: CanvasViewport = CanvasViewport()
+    ) {
+        self.id = id
+        self.name = name
+        self.cards = cards
+        self.connections = connections
+        self.viewport = viewport
+    }
+}
+
+public struct WorkspaceDocument: Codable, Equatable, Sendable {
+    public static let currentSchemaVersion = 7
+
+    public var schemaVersion: Int
+    public var selectedBoardID: UUID?
+    public var boards: [ClueBoard]
+
+    public init(
+        schemaVersion: Int = WorkspaceDocument.currentSchemaVersion,
+        selectedBoardID: UUID? = nil, boards: [ClueBoard] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.selectedBoardID = selectedBoardID
+        self.boards = boards
+    }
+}

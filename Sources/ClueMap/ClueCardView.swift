@@ -1,0 +1,206 @@
+import AppKit
+import ClueMapCore
+import SwiftUI
+
+private struct ClueMapRenderScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+enum ClueMapCardSection: Equatable { case whole, shell, details }
+private struct ClueMapCardSectionKey: EnvironmentKey { static let defaultValue = ClueMapCardSection.whole }
+extension EnvironmentValues {
+    var clueMapRenderScale: CGFloat {
+        get { self[ClueMapRenderScaleKey.self] }
+        set { self[ClueMapRenderScaleKey.self] = newValue }
+    }
+    var clueMapCardSection: ClueMapCardSection {
+        get { self[ClueMapCardSectionKey.self] }
+        set { self[ClueMapCardSectionKey.self] = newValue }
+    }
+}
+
+struct ClueCardView: View {
+    let card: ClueCard
+    let selected: Bool
+    let assets: AssetRepository
+    let edit: () -> Void
+    let toggleDetails: () -> Void
+    let openLink: (String) -> Void
+    let openImage: (String) -> Void
+    @Environment(\.clueMapRenderScale) private var scale
+    @Environment(\.clueMapCardSection) private var section
+
+    private var contentBlocks: [ContentBlock] { ClueCardGeometry.visibleBlocks(card.content) }
+    private var detailsBlocks: [ContentBlock] { ClueCardGeometry.visibleBlocks(card.details) }
+    private var hasHeader: Bool { ClueCardGeometry.hasHeader(card) }
+    private var hasDetails: Bool { ClueCardGeometry.hasDetails(card) }
+    private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
+    private var manualHeight: CGFloat? { card.height.map { max(CGFloat($0), ClueCardGeometry.minimumHeight(card)) * scale } }
+    private var contentPadding: CGFloat { (mediaOnly ? MapTheme.imageCardPadding : MapTheme.cardPadding) * scale }
+    private var manualContentHeight: CGFloat? {
+        manualHeight.map { height in
+            let header = hasHeader ? MapTheme.cardHeaderHeight * scale : 0
+            let details = hasDetails ? 34 * scale : 0
+            let separators = (hasHeader ? 0.7 : 0) + (hasDetails ? 0.7 : 0)
+            return max(24 * scale, height - header - details - separators * scale)
+        }
+    }
+
+    var body: some View {
+        switch section {
+        case .shell: shell
+        case .details: detailsPanel
+        case .whole:
+            VStack(spacing: ClueCardGeometry.detailsGap * scale) {
+                shell
+                if ClueCardGeometry.showsDetailsPanel(card) { detailsPanel }
+            }
+        }
+    }
+
+    private var shell: some View {
+        VStack(spacing: 0) {
+            if hasHeader {
+                HStack(spacing: 9 * scale) {
+                    Circle().fill(MapTheme.accent.opacity(0.75)).frame(width: 6 * scale, height: 6 * scale)
+                    Text(card.header)
+                        .font(.system(size: 14 * scale, weight: .semibold)).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, MapTheme.cardPadding * scale).frame(height: MapTheme.cardHeaderHeight * scale)
+            }
+            if !contentBlocks.isEmpty {
+                if hasHeader { divider }
+                contentBody
+            }
+            if hasDetails {
+                if hasHeader || !contentBlocks.isEmpty { divider }
+                disclosureRow
+            }
+        }
+        .frame(width: CGFloat(card.width) * scale, height: manualHeight, alignment: .top)
+        .frame(minHeight: ClueCardGeometry.minimumShellHeight * scale)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale))
+        .overlay {
+            RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale)
+                .strokeBorder(selected ? MapTheme.accent.opacity(0.85) : Color.primary.opacity(0.11),
+                              lineWidth: (selected ? 1.5 : (mediaOnly ? 0.5 : 0.8)) * scale)
+        }
+        .shadow(color: .black.opacity(selected ? 0.11 : 0.065), radius: (selected ? 12 : 7) * scale, x: 0, y: 3 * scale)
+    }
+
+    @ViewBuilder private var contentBody: some View {
+        if let height = manualContentHeight {
+            if contentBlocks.count == 1, let block = contentBlocks.first, block.kind == .image || block.kind == .video {
+                blockView(block, mediaHeight: max(scale, height - contentPadding * 2))
+                    .padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12 * scale) {
+                        ForEach(contentBlocks) { block in blockView(block) }
+                    }.padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: height)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 12 * scale) {
+                ForEach(contentBlocks) { block in blockView(block) }
+            }.padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var detailsPanel: some View {
+        VStack(alignment: .leading, spacing: 11 * scale) {
+            ForEach(detailsBlocks) { block in blockView(block) }
+        }
+        .padding(MapTheme.cardPadding * scale)
+        .frame(width: CGFloat(card.width) * scale, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale))
+        .overlay {
+            RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale)
+                .strokeBorder(selected ? MapTheme.accent.opacity(0.85) : Color.primary.opacity(0.11), lineWidth: (selected ? 1.5 : 0.8) * scale)
+        }
+        .shadow(color: .black.opacity(0.065), radius: 7 * scale, x: 0, y: 3 * scale)
+    }
+
+    private var divider: some View { Color.primary.opacity(0.10).frame(height: 0.7 * scale) }
+    private var disclosureRow: some View {
+        ZStack {
+            HStack(spacing: 7 * scale) {
+                Image(systemName: card.isDetailsExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9 * scale, weight: .semibold)).frame(width: 12 * scale)
+                Text("Details").font(.system(size: 11 * scale, weight: .medium))
+                if !detailsBlocks.isEmpty {
+                    Text("\(detailsBlocks.count)").font(.system(size: 10 * scale)).foregroundStyle(.tertiary)
+                }
+                Spacer()
+                Text(card.isDetailsExpanded ? "Collapse" : "Expand").font(.system(size: 10 * scale)).foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(.secondary).padding(.horizontal, MapTheme.cardPadding * scale)
+            .allowsHitTesting(false)
+            NativeDisclosureHitTarget(cardID: card.id, expanded: card.isDetailsExpanded, action: toggleDetails)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.frame(height: 34 * scale)
+    }
+
+    @ViewBuilder private func blockView(_ block: ContentBlock, mediaHeight: CGFloat? = nil) -> some View {
+        switch block.kind {
+        case .text:
+            if !block.text.isEmpty {
+                Text(block.text).font(.system(size: 13 * scale)).lineSpacing(4 * scale)
+                    .foregroundStyle(.primary.opacity(0.80)).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+            }
+        case .link:
+            Button { openLink(block.url) } label: {
+                HStack(alignment: .top, spacing: 8 * scale) {
+                    Image(systemName: "link").font(.system(size: 11 * scale)).padding(.top, 2 * scale)
+                    Text(block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
+                        .font(.system(size: 12 * scale, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "arrow.up.right").font(.system(size: 9 * scale)).foregroundStyle(.tertiary)
+                }.foregroundStyle(Color.accentColor)
+            }.buttonStyle(.plain)
+        case .image:
+            if let assetID = block.assetID {
+                AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight ?? MapTheme.imageHeight * scale,
+                               contentInset: mediaOnly ? 0 : 3)
+                    .allowsHitTesting(false).accessibilityLabel("Image")
+            }
+        case .video:
+            if let assetID = block.assetID {
+                VideoPreview(assetID: assetID, assets: assets)
+                    .frame(height: mediaHeight ?? MapTheme.imageHeight * scale)
+                    .clipShape(RoundedRectangle(cornerRadius: 8 * scale))
+            }
+        }
+    }
+}
+
+/// Native button receives the actual click before the hosting view can change
+/// selection. The SwiftUI row supplies its visuals; this target supplies tracking.
+private struct NativeDisclosureHitTarget: NSViewRepresentable {
+    let cardID: UUID
+    let expanded: Bool
+    let action: () -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.pressed))
+        button.isBordered = false
+        button.isTransparent = true
+        button.setButtonType(.momentaryPushIn)
+        button.identifier = NSUserInterfaceItemIdentifier("clue-map-disclosure-\(cardID.uuidString)")
+        updateNSView(button, context: context)
+        return button
+    }
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        button.setAccessibilityLabel(expanded ? "Collapse details" : "Expand details")
+        button.setAccessibilityIdentifier("clue-map-disclosure-\(cardID.uuidString)")
+        button.setAccessibilityValue(expanded ? "Expand" : "Collapsed")
+        button.toolTip = expanded ? "Collapse details" : "Expand details"
+    }
+    @MainActor final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func pressed() { action() }
+    }
+}

@@ -1,0 +1,1396 @@
+import AppKit
+import AVKit
+import SwiftUI
+import ClueMapCore
+
+@MainActor
+struct CanvasActions {
+    var selectCard: (UUID?) -> Void
+    var selectConnection: (UUID?) -> Void
+    var moveCard: (UUID, MapPoint, Bool) -> Void
+    var connect: (UUID, ConnectionPort, UUID, ConnectionPort) -> Void
+    var editCard: (UUID) -> Void
+    var toggleDetails: (UUID) -> Void
+    var deleteSelection: () -> Void
+    var paste: (MapPoint) -> Void
+    var dropFiles: ([URL], MapPoint, UUID?) -> Void
+    var viewportChanged: (CanvasViewport) -> Void
+    var visibleCenterChanged: (MapPoint) -> Void
+    var newCard: (MapPoint) -> Void
+    var connectFreely: (UUID, UUID) -> Void = { _, _ in }
+    var editConnection: (UUID) -> Void = { _ in }
+    var routeChanged: (UUID, [MapPoint], Bool) -> Void = { _, _, _ in }
+    var freeRouteChanged: (UUID, [MapPoint], Bool) -> Void = { _, _, _ in }
+    var resizeCard: (UUID, Double, Double?, Bool) -> Void = { _, _, _, _ in }
+}
+
+@MainActor
+struct MapCanvasView: NSViewRepresentable {
+    var board: ClueBoard
+    var selectedCardID: UUID?
+    var selectedConnectionID: UUID?
+    var actions: CanvasActions
+    var cardContent: (ClueCard, Bool) -> AnyView
+    var newConnectionType: ConnectionType = .anchored
+
+    func makeNSView(context: Context) -> ClueCanvasScrollView {
+        let view = ClueCanvasScrollView()
+        view.apply(self)
+        return view
+    }
+
+    func updateNSView(_ nsView: ClueCanvasScrollView, context: Context) { nsView.apply(self) }
+}
+
+private enum CanvasMetrics {
+    static let gridSpacing: CGFloat = 32
+    static let headerDragHeight: CGFloat = MapTheme.cardHeaderHeight
+    static let titlelessDragHeight: CGFloat = 12
+    static let handleRadius: CGFloat = 5
+    static let accent = NSColor(red: 0.72, green: 0.31, blue: 0.29, alpha: 1)
+}
+
+/// A viewport-sized surface over an unbounded world; the historical name is kept
+/// for callers, but there is no scroll-document edge or magnified backing bitmap.
+@MainActor
+final class ClueCanvasScrollView: NSView {
+    let canvas = ClueCanvasDocumentView()
+    override var isFlipped: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        canvas.wantsLayer = true
+        canvas.layer?.masksToBounds = true
+        addSubview(canvas)
+        canvas.frame = bounds
+        canvas.autoresizingMask = [.width, .height]
+    }
+    required init?(coder: NSCoder) { nil }
+    func apply(_ configuration: MapCanvasView) { canvas.apply(configuration) }
+    override func layout() {
+        super.layout()
+        canvas.frame = bounds
+        canvas.viewportSizeChanged()
+    }
+    var cameraViewport: CanvasViewport { canvas.cameraViewport }
+    var visibleWorldCenter: MapPoint { canvas.visibleWorldCenter }
+    func worldToView(_ point: CGPoint) -> CGPoint { canvas.worldToView(point) }
+    func viewToWorld(_ point: CGPoint) -> CGPoint { canvas.viewToWorld(point) }
+    func setZoom(_ scale: CGFloat, anchoredAtViewPoint point: CGPoint? = nil) { canvas.setZoom(scale, anchoredAt: point) }
+    func panBy(viewDelta: CGPoint) { canvas.panBy(viewDelta: viewDelta) }
+    func focus(center: MapPoint) { canvas.focus(center: center) }
+}
+
+@MainActor
+final class ClueCanvasDocumentView: NSView {
+    var actions: CanvasActions?
+    private(set) var board: ClueBoard?
+    private(set) var cardBounds: [UUID: CGRect] = [:] // Stable shell/anchor world rectangles.
+    private(set) var detailsBounds: [UUID: CGRect] = [:]
+    private(set) var fullCardBounds: [UUID: CGRect] = [:]
+    private(set) var routedLines: [UUID: [CGPoint]] = [:]
+    private var renderedPaths: [UUID: ConnectionPath] = [:]
+    private var routedConnections: [UUID: Connection] = [:]
+    private var routedBounds: [UUID: CGRect] = [:]
+    private var hosts: [UUID: ClueCardHostView] = [:]
+    private var detailHosts: [UUID: ClueCardHostView] = [:]
+    private var dragHandles: [UUID: CardDragHandleView] = [:]
+    private let portOverlay = CanvasPortOverlayView()
+    private var selectedCardID: UUID?
+    private var selectedConnectionID: UUID?
+    private var routeTask: Task<Void, Never>?
+    private var routeGeneration = 0
+    private var routeSignature: RouteSignature?
+    private var renderedRouteSignature: RouteSignature?
+    private var newConnectionType: ConnectionType = .anchored
+    private var camera = CanvasCamera()
+    private var lastConfiguredViewport: CanvasViewport?
+    private var lastReportedViewport: CanvasViewport?
+    private var pendingLegacyViewport: CanvasViewport?
+    private var viewportGeneration = 0
+    private var sourceCardID: UUID?
+    private var sourcePort: ConnectionPort?
+    private var previewPoint: CGPoint?
+    private var targetCardID: UUID?
+    private var targetPort: ConnectionPort?
+    private var spacePressed = false
+    private var panStartPoint: CGPoint?
+    private var panStartCenter: CGPoint?
+    private var contextPoint = CGPoint.zero
+    private var measuringHosts = false
+    private struct RouteDrag {
+        let token = UUID()
+        let id: UUID
+        let type: ConnectionType
+        let index: Int
+        let origin: CGPoint
+        let points: [CGPoint]
+        let path: ConnectionPath
+        let bounds: [UUID: CGRect]
+        let aPort: ConnectionPort?
+        let bPort: ConnectionPort?
+        let originalWaypoints: [MapPoint]
+        let seedWaypoints: [MapPoint]
+    }
+    private var routeDrag: RouteDrag?
+    private var routeDragWaypoints: [MapPoint] = []
+    private var routeDragPreview: [CGPoint]?
+    private var routeDragRenderedPreview: ConnectionPath?
+    private var routeDragPreviewBounds: [UUID: CGRect]?
+    private var routeDragPreviewFreeGuides: [MapPoint]?
+    private struct FreeDragRouteRequest: Sendable {
+        let token: UUID
+        let connection: Connection
+        let nodes: [RoutingNode]
+        let bounds: [UUID: CGRect]
+    }
+    private struct CommittedFreePreview {
+        let path: ConnectionPath
+        // This snapshot expires the release bridge when the committed model changes.
+        // The path may still represent an earlier safe pointer position; guides
+        // always describe that visible path rather than the pending final route.
+        let geometry: ConnectionGeometry
+        var priorGeometry: ConnectionGeometry?
+        let bounds: [UUID: CGRect]
+        let guides: [MapPoint]
+    }
+    private var committedFreePreview: CommittedFreePreview?
+    private var freeDragRouteTask: Task<Void, Never>?
+    private var pendingFreeDragRoute: FreeDragRouteRequest?
+    private var freeDragNeedsRouting = false
+    private var freeDragRouteGeneration = 0
+    enum CardResizeAxis: Equatable { case width, height, both }
+    private struct CardResizeDrag {
+        let id: UUID
+        let axis: CardResizeAxis
+        let origin: CGPoint
+        let size: CGSize
+        let originalWidth: Double
+        let originalHeight: Double?
+        var didMove = false
+    }
+    private var resizeDrag: CardResizeDrag?
+
+    private func invalidateCanvas() {
+        needsDisplay = true
+        portOverlay.needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+        setAccessibilityIdentifier("clue-map-canvas")
+        setAccessibilityLabel("Clue board")
+        portOverlay.canvas = self
+        portOverlay.frame = bounds
+        portOverlay.autoresizingMask = [.width, .height]
+        addSubview(portOverlay)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    var cameraViewport: CanvasViewport {
+        CanvasViewport(origin: MapPoint(x: camera.center.x, y: camera.center.y),
+                       magnification: Double(camera.zoom), isCentered: true)
+    }
+    var visibleWorldCenter: MapPoint { MapPoint(x: camera.center.x, y: camera.center.y) }
+    func worldToView(_ point: CGPoint) -> CGPoint { camera.worldToView(point, size: bounds.size) }
+    func viewToWorld(_ point: CGPoint) -> CGPoint { camera.viewToWorld(point, size: bounds.size) }
+    func portPoint(for cardID: UUID, port: ConnectionPort) -> CGPoint? {
+        cardBounds[cardID].map { ClueCardGeometry.portPoint(port, in: $0) }
+    }
+    func portPoint(cardID: UUID, port: ConnectionPort) -> CGPoint? { portPoint(for: cardID, port: port) }
+    private func viewRect(for world: CGRect) -> CGRect {
+        CGRect(origin: worldToView(world.origin), size: CGSize(width: world.width * camera.zoom, height: world.height * camera.zoom))
+    }
+
+    func apply(_ configuration: MapCanvasView) {
+        let changedBoard = board?.id != configuration.board.id
+        contentFactory = configuration.cardContent
+        actions = configuration.actions
+        board = configuration.board
+        if var preview = committedFreePreview {
+            if let connection = board?.connections.first(where: { $0.id == preview.geometry.id }),
+               ConnectionGeometry(connection) == preview.geometry {
+                preview.priorGeometry = nil
+                committedFreePreview = preview
+            } else { committedFreePreview = nil }
+        }
+        if let drag = routeDrag, !configuration.board.connections.contains(where: { $0.id == drag.id && $0.type == drag.type }) {
+            cancelFreeDragRouting()
+            routeDrag = nil; routeDragPreview = nil; clearRoutePreview(); routeDragWaypoints = []
+        }
+        if newConnectionType != configuration.newConnectionType { cancelConnection() }
+        newConnectionType = configuration.newConnectionType
+        selectedCardID = configuration.selectedCardID
+        selectedConnectionID = configuration.selectedConnectionID
+        if changedBoard {
+            cancelFreeDragRouting(); committedFreePreview = nil
+            routeDrag = nil; routeDragPreview = nil; clearRoutePreview(); routeDragWaypoints = []; resizeDrag = nil
+            routeTask?.cancel(); routeGeneration += 1; viewportGeneration += 1
+            routeSignature = nil; routedLines = [:]; renderedPaths = [:]; routedBounds = [:]; routedConnections = [:]
+            renderedRouteSignature = nil
+            cancelConnection()
+            hosts.values.forEach { $0.removeFromSuperview() }
+            detailHosts.values.forEach { $0.removeFromSuperview() }
+            dragHandles.values.forEach { $0.removeFromSuperview() }
+            hosts = [:]; detailHosts = [:]; dragHandles = [:]; cardBounds = [:]
+            detailsBounds = [:]; fullCardBounds = [:]
+            lastConfiguredViewport = nil; lastReportedViewport = nil
+        }
+        let viewport = configuration.board.viewport
+        let isNewConfiguration = lastConfiguredViewport != viewport
+        if changedBoard || (isNewConfiguration && viewport != lastReportedViewport) {
+            camera.zoom = min(CanvasCamera.maximumZoom, max(CanvasCamera.minimumZoom, CGFloat(viewport.magnification)))
+            if viewport.isCentered {
+                camera.center = CGPoint(x: viewport.origin.x, y: viewport.origin.y)
+                pendingLegacyViewport = nil
+            } else {
+                pendingLegacyViewport = viewport
+                camera.center = CGPoint(x: viewport.origin.x, y: viewport.origin.y)
+                convertLegacyViewportIfPossible()
+            }
+        }
+        lastConfiguredViewport = viewport
+        synchronizeHosts(configuration)
+        scheduleRoutes()
+        reportViewport()
+        invalidateCanvas()
+    }
+
+    private func convertLegacyViewportIfPossible() {
+        guard let legacy = pendingLegacyViewport, bounds.width > 1, bounds.height > 1 else { return }
+        camera.center = CGPoint(x: legacy.origin.x + bounds.width / (2 * camera.zoom),
+                                y: legacy.origin.y + bounds.height / (2 * camera.zoom))
+        pendingLegacyViewport = nil
+    }
+
+    func viewportSizeChanged() {
+        convertLegacyViewportIfPossible()
+        repositionHosts()
+        reportViewport()
+        invalidateCanvas()
+    }
+
+    private func synchronizeHosts(_ configuration: MapCanvasView) {
+        let currentIDs = Set(configuration.board.cards.map(\.id))
+        for id in Set(hosts.keys).subtracting(currentIDs) {
+            hosts.removeValue(forKey: id)?.removeFromSuperview()
+            detailHosts.removeValue(forKey: id)?.removeFromSuperview()
+            dragHandles.removeValue(forKey: id)?.removeFromSuperview()
+            cardBounds.removeValue(forKey: id)
+            detailsBounds.removeValue(forKey: id)
+            fullCardBounds.removeValue(forKey: id)
+        }
+        measuringHosts = true
+        for card in configuration.board.cards {
+            var visual = card
+            visual.position = MapPoint()
+            let host: ClueCardHostView
+            let measurementNeeded: Bool
+            if let existing = hosts[card.id] {
+                host = existing
+                measurementNeeded = host.visualCard != visual || abs(host.renderScale - camera.zoom) > 0.0001
+                if measurementNeeded {
+                    host.visualCard = visual; host.renderScale = camera.zoom
+                    // Selection decoration lives outside this hosting tree, so
+                    // pressing a button does not replace it during mouse tracking.
+                    host.rootView = hostedContent(configuration, card: card, section: .shell)
+                    host.needsLayout = true
+                }
+            } else {
+                measurementNeeded = true
+                host = ClueCardHostView(card: visual, renderScale: camera.zoom, section: .shell,
+                    rootView: hostedContent(configuration, card: card, section: .shell))
+                host.canvas = self; hosts[card.id] = host; addSubview(host)
+                let handle = CardDragHandleView(cardID: card.id)
+                handle.canvas = self; dragHandles[card.id] = handle; addSubview(handle)
+            }
+            let priorHeight = card.height.map { CGFloat($0) } ?? cardBounds[card.id]?.height ?? 200
+            var world = CGRect(x: card.position.x, y: card.position.y, width: card.width, height: priorHeight)
+            host.frame = viewRect(for: world)
+            if measurementNeeded {
+                host.layoutSubtreeIfNeeded()
+                let proposed = host.fittingSize.height / camera.zoom
+                if let height = card.height { world.size.height = max(ClueCardGeometry.minimumHeight(card), CGFloat(height)) }
+                else if proposed.isFinite && proposed > 1 { world.size.height = max(ClueCardGeometry.minimumShellHeight, (proposed * 2).rounded(.up) / 2) }
+                host.frame = viewRect(for: world)
+            }
+            cardBounds[card.id] = world
+            synchronizeDetailsHost(configuration, card: card, visual: visual, shell: world)
+            fullCardBounds[card.id] = detailsBounds[card.id].map { world.union($0) } ?? world
+            updateDragHandle(cardID: card.id)
+            if selectedCardID == card.id {
+                addSubview(host, positioned: .above, relativeTo: nil)
+                if let details = detailHosts[card.id] { addSubview(details, positioned: .above, relativeTo: nil) }
+                if let handle = dragHandles[card.id] { addSubview(handle, positioned: .above, relativeTo: nil) }
+            }
+        }
+        addSubview(portOverlay, positioned: .above, relativeTo: nil)
+        measuringHosts = false
+    }
+
+    private func synchronizeDetailsHost(_ configuration: MapCanvasView, card: ClueCard, visual: ClueCard, shell: CGRect) {
+        guard ClueCardGeometry.showsDetailsPanel(card) else {
+            detailHosts.removeValue(forKey: card.id)?.removeFromSuperview()
+            detailsBounds.removeValue(forKey: card.id)
+            return
+        }
+        let host: ClueCardHostView
+        let measurementNeeded: Bool
+        if let existing = detailHosts[card.id] {
+            host = existing
+            measurementNeeded = host.visualCard != visual || abs(host.renderScale - camera.zoom) > 0.0001
+            if measurementNeeded {
+                host.visualCard = visual; host.renderScale = camera.zoom
+                host.rootView = hostedContent(configuration, card: card, section: .details)
+                host.needsLayout = true
+            }
+        } else {
+            measurementNeeded = true
+            host = ClueCardHostView(card: visual, renderScale: camera.zoom, section: .details,
+                rootView: hostedContent(configuration, card: card, section: .details))
+            host.canvas = self; detailHosts[card.id] = host; addSubview(host)
+        }
+        var world = ClueCardGeometry.detailsRect(below: shell, height: detailsBounds[card.id]?.height ?? 70)
+        host.frame = viewRect(for: world)
+        if measurementNeeded {
+            host.layoutSubtreeIfNeeded()
+            let proposed = host.fittingSize.height / camera.zoom
+            if proposed.isFinite && proposed > 1 { world.size.height = max(30, (proposed * 2).rounded(.up) / 2) }
+            host.frame = viewRect(for: world)
+        }
+        detailsBounds[card.id] = world
+    }
+
+    private func hostedContent(_ configuration: MapCanvasView, card: ClueCard, section: ClueMapCardSection) -> AnyView {
+        AnyView(configuration.cardContent(card, false)
+            .environment(\.clueMapRenderScale, camera.zoom)
+            .environment(\.clueMapCardSection, section)
+            .frame(width: CGFloat(card.width) * camera.zoom)
+            .fixedSize(horizontal: false, vertical: true))
+    }
+
+    private func repositionHosts() {
+        for (id, world) in cardBounds {
+            hosts[id]?.frame = viewRect(for: world)
+            if let details = detailsBounds[id] { detailHosts[id]?.frame = viewRect(for: details) }
+            updateDragHandle(cardID: id)
+        }
+    }
+
+    private func updateDragHandle(cardID: UUID) {
+        guard let world = cardBounds[cardID], let handle = dragHandles[cardID], let card = hosts[cardID]?.visualCard else { return }
+        let rect = viewRect(for: world)
+        let hasTitle = ClueCardGeometry.hasHeader(card)
+        let dragHeight = hasTitle ? CanvasMetrics.headerDragHeight : CanvasMetrics.titlelessDragHeight
+        handle.frame = CGRect(x: rect.minX, y: rect.minY,
+                             width: rect.width,
+                             height: min(rect.height, dragHeight * camera.zoom))
+    }
+
+    func hostSizeChanged(cardID: UUID, section: ClueMapCardSection) {
+        let isDetails = section == .details
+        guard !measuringHosts, let host = isDetails ? detailHosts[cardID] : hosts[cardID],
+              var world = isDetails ? detailsBounds[cardID] : cardBounds[cardID] else { return }
+        let measured = host.fittingSize.height / camera.zoom
+        guard measured.isFinite, measured > 1 else { return }
+        let height: CGFloat
+        if !isDetails, let manualHeight = host.visualCard.height { height = max(ClueCardGeometry.minimumHeight(host.visualCard), CGFloat(manualHeight)) }
+        else { height = max(isDetails ? 30 : ClueCardGeometry.minimumShellHeight, (measured * 2).rounded(.up) / 2) }
+        guard abs(height - world.height) > 0.25 else { return }
+        measuringHosts = true
+        world.size.height = height
+        if isDetails { detailsBounds[cardID] = world } else {
+            cardBounds[cardID] = world
+            if let details = detailsBounds[cardID] {
+                let movedDetails = ClueCardGeometry.detailsRect(below: world, height: details.height)
+                detailsBounds[cardID] = movedDetails
+                detailHosts[cardID]?.frame = viewRect(for: movedDetails)
+            }
+        }
+        if let shell = cardBounds[cardID] {
+            fullCardBounds[cardID] = detailsBounds[cardID].map { shell.union($0) } ?? shell
+        }
+        host.frame = viewRect(for: world); updateDragHandle(cardID: cardID)
+        measuringHosts = false
+        scheduleRoutes(); invalidateCanvas()
+    }
+
+    func setZoom(_ value: CGFloat, anchoredAt point: CGPoint? = nil) {
+        let old = camera
+        camera.setZoom(value, anchor: point, size: bounds.size)
+        guard camera != old else { return }
+        if let board, let actions {
+            var liveBoard = board
+            for index in liveBoard.cards.indices {
+                if let world = cardBounds[liveBoard.cards[index].id] {
+                    liveBoard.cards[index].position = MapPoint(x: world.minX, y: world.minY)
+                }
+            }
+            synchronizeHosts(MapCanvasView(board: liveBoard, selectedCardID: selectedCardID,
+                selectedConnectionID: selectedConnectionID, actions: actions, cardContent: contentFactory))
+        }
+        scheduleRoutes(); reportViewport(); invalidateCanvas()
+    }
+
+    private var contentFactory: (ClueCard, Bool) -> AnyView = { _, _ in AnyView(EmptyView()) }
+
+    func panBy(viewDelta: CGPoint) {
+        camera.pan(viewDelta: viewDelta)
+        repositionHosts(); reportViewport(); invalidateCanvas()
+    }
+
+    func focus(center: MapPoint) {
+        guard center.x.isFinite, center.y.isFinite else { return }
+        camera.center = CGPoint(x: center.x, y: center.y)
+        repositionHosts(); reportViewport(); invalidateCanvas()
+    }
+
+    private func reportViewport() {
+        guard bounds.width > 1, bounds.height > 1, pendingLegacyViewport == nil, let boardID = board?.id else { return }
+        let viewport = cameraViewport
+        let changed = viewport != lastReportedViewport
+        guard changed else { return }
+        lastReportedViewport = viewport
+        viewportGeneration += 1
+        let generation = viewportGeneration
+        Task { @MainActor [weak self] in
+            guard let self, self.board?.id == boardID, self.viewportGeneration == generation else { return }
+            self.actions?.viewportChanged(viewport)
+            self.actions?.visibleCenterChanged(viewport.origin)
+        }
+    }
+
+    private struct ConnectionGeometry: Equatable, Sendable {
+        let id: UUID
+        let a: UUID
+        let b: UUID
+        let style: ConnectionStyle
+        let type: ConnectionType
+        let waypoints: [MapPoint]
+        let freeWaypoints: [MapPoint]
+        let aPort: ConnectionPort?
+        let bPort: ConnectionPort?
+        init(_ connection: Connection) {
+            id = connection.id; a = connection.a; b = connection.b; style = connection.style; type = connection.type
+            aPort = connection.aPort; bPort = connection.bPort
+            waypoints = connection.waypoints
+            freeWaypoints = connection.freeWaypoints
+        }
+    }
+
+    private struct RouteSignature: Equatable {
+        let connections: [ConnectionGeometry]
+        let bounds: [UUID: CGRect]
+    }
+
+    private func scheduleRoutes() {
+        guard let board else { return }
+        let signature = RouteSignature(connections: board.connections.map(ConnectionGeometry.init), bounds: cardBounds)
+        guard signature != routeSignature else { return }
+        routeSignature = signature; routeGeneration += 1
+        let generation = routeGeneration
+        let nodes = cardBounds.map { RoutingNode(id: $0.key, rect: $0.value) }
+        let connections = board.connections
+        routeTask?.cancel()
+        routeTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(22))
+            guard !Task.isCancelled else { return }
+            let paths = await Task.detached(priority: .userInitiated) {
+                ObstacleRouter.connectionPaths(connections: connections, nodes: nodes)
+            }.value
+            guard !Task.isCancelled, let self, self.routeGeneration == generation else { return }
+            self.renderedPaths = paths
+            self.routedConnections = Dictionary(uniqueKeysWithValues: connections.map { ($0.id, $0) })
+            self.routedLines = paths.mapValues(\.points)
+            self.routedBounds = Dictionary(uniqueKeysWithValues: nodes.map { ($0.id, $0.rect) })
+            self.renderedRouteSignature = signature
+            self.committedFreePreview = nil
+            self.window?.invalidateCursorRects(for: self)
+            self.invalidateCanvas()
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill(); dirtyRect.fill()
+        drawGrid(in: dirtyRect)
+        for connection in board?.connections ?? [] {
+            let path = bezierPath(for: connection)
+            guard !path.isEmpty else { continue }
+            let selected = selectedConnectionID == connection.id
+            path.lineCapStyle = .round; path.lineJoinStyle = .round
+            let appearance = connection.appearance
+            if selected {
+                path.lineWidth = appearance.width + 6
+                NSColor.controlAccentColor.withAlphaComponent(0.12).setStroke(); path.stroke()
+            }
+            path.lineWidth = appearance.width
+            let dash = appearance.dashLengths.map { CGFloat($0) }
+            path.setLineDash(dash, count: dash.count, phase: 0)
+            appearance.color.nativeColor.withAlphaComponent(appearance.opacity).setStroke(); path.stroke()
+        }
+        if let id = sourceCardID, let port = sourcePort, let start = portPoint(for: id, port: port), let end = previewPoint {
+            let path = NSBezierPath(); path.move(to: worldToView(start)); path.line(to: worldToView(end))
+            path.lineWidth = 1.8; path.setLineDash([5, 4], count: 2, phase: 0)
+            CanvasMetrics.accent.withAlphaComponent(0.75).setStroke(); path.stroke()
+        }
+    }
+
+    fileprivate func drawConnectionHandles() {
+        drawMarkers()
+        if let id = selectedCardID, let shell = cardBounds[id] {
+            for world in [shell] + (detailsBounds[id].map { [$0] } ?? []) {
+                let highlight = NSBezierPath(roundedRect: viewRect(for: world).insetBy(dx: -1.5, dy: -1.5),
+                    xRadius: MapTheme.cardCorner * camera.zoom + 1.5, yRadius: MapTheme.cardCorner * camera.zoom + 1.5)
+                highlight.lineWidth = 1.5; CanvasMetrics.accent.setStroke(); highlight.stroke()
+            }
+            for handle in resizeHandles(for: id) {
+                let point = worldToView(handle.point)
+                let square = NSBezierPath(roundedRect: CGRect(x: point.x - 4, y: point.y - 4, width: 8, height: 8), xRadius: 1.5, yRadius: 1.5)
+                NSColor.controlBackgroundColor.setFill(); square.fill()
+                CanvasMetrics.accent.setStroke(); square.lineWidth = 1.2; square.stroke()
+            }
+        }
+        for (id, shell) in cardBounds where id != selectedCardID {
+            let corner = worldToView(CGPoint(x: shell.maxX, y: shell.maxY))
+            let grip = NSBezierPath()
+            grip.move(to: CGPoint(x: corner.x - 9, y: corner.y - 2)); grip.line(to: CGPoint(x: corner.x - 2, y: corner.y - 9))
+            grip.move(to: CGPoint(x: corner.x - 5, y: corner.y - 2)); grip.line(to: CGPoint(x: corner.x - 2, y: corner.y - 5))
+            NSColor.secondaryLabelColor.withAlphaComponent(0.35).setStroke(); grip.lineWidth = 1; grip.stroke()
+        }
+        let visibleIDs: [UUID]
+        if sourceCardID != nil { visibleIDs = newConnectionType == .free ? sourceCardID.map { [$0] } ?? [] : board?.cards.map(\.id) ?? [] }
+        else { visibleIDs = selectedCardID.map { [$0] } ?? [] }
+        for id in visibleIDs {
+            guard let shell = cardBounds[id] else { continue }
+            for port in ConnectionPort.allCases {
+                let point = worldToView(ClueCardGeometry.portPoint(port, in: shell))
+                let circle = NSBezierPath(ovalIn: CGRect(x: point.x - CanvasMetrics.handleRadius, y: point.y - CanvasMetrics.handleRadius,
+                    width: CanvasMetrics.handleRadius * 2, height: CanvasMetrics.handleRadius * 2))
+                let active = (id == sourceCardID && port == sourcePort) || (id == targetCardID && port == targetPort)
+                (active ? CanvasMetrics.accent : NSColor.controlBackgroundColor).setFill(); circle.fill()
+                circle.lineWidth = 1.7; CanvasMetrics.accent.setStroke(); circle.stroke()
+            }
+        }
+        if newConnectionType == .free, let targetCardID, let shell = cardBounds[targetCardID] {
+            let outline = NSBezierPath(roundedRect: viewRect(for: shell).insetBy(dx: -2, dy: -2),
+                                      xRadius: MapTheme.cardCorner * camera.zoom, yRadius: MapTheme.cardCorner * camera.zoom)
+            outline.lineWidth = 1.5; CanvasMetrics.accent.withAlphaComponent(0.7).setStroke(); outline.stroke()
+        }
+        if let selectedConnectionID {
+            for handle in connectionHandles(for: selectedConnectionID) {
+                let point = worldToView(handle.point)
+                let dot = NSBezierPath(roundedRect: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9), xRadius: 2, yRadius: 2)
+                NSColor.controlBackgroundColor.setFill(); dot.fill()
+                CanvasMetrics.accent.setStroke(); dot.lineWidth = 1.3; dot.stroke()
+            }
+        }
+    }
+
+    func resizeHandles(for id: UUID) -> [(axis: CardResizeAxis, point: CGPoint)] {
+        guard let shell = cardBounds[id] else { return [] }
+        if selectedCardID != id { return [(.both, CGPoint(x: shell.maxX, y: shell.maxY))] }
+        return [(.width, CGPoint(x: shell.maxX, y: shell.minY + shell.height * 0.75)),
+                (.height, CGPoint(x: shell.minX + shell.width * 0.75, y: shell.maxY)),
+                (.both, CGPoint(x: shell.maxX, y: shell.maxY))]
+    }
+
+    private func resizeHandle(at point: CGPoint) -> (id: UUID, axis: CardResizeAxis, point: CGPoint)? {
+        let ids = selectedCardID.map { [$0] } ?? []
+        for id in ids + (board?.cards.reversed().map(\.id).filter { $0 != selectedCardID } ?? []) {
+            if let handle = resizeHandles(for: id).first(where: { hypot($0.point.x - point.x, $0.point.y - point.y) <= 8 / camera.zoom }) {
+                return (id, handle.axis, handle.point)
+            }
+        }
+        return nil
+    }
+
+    func polylineHandles(for id: UUID) -> [(index: Int, point: CGPoint)] {
+        guard let connection = board?.connections.first(where: { $0.id == id }), connection.type == .anchored,
+              let shape = connectionPath(for: id), shape.points.count > 1 else { return [] }
+        let points = shape.points
+        func candidate(_ index: Int) -> (index: Int, point: CGPoint)? {
+            let a = points[index], b = points[index + 1]
+            guard hypot(b.x - a.x, b.y - a.y) * camera.zoom >= 16 else { return nil }
+            let middle = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+            let point = connection.style == .polyline ? middle : Self.nearestPoint(on: shape, to: middle)
+            guard !cardBounds.values.contains(where: { $0.insetBy(dx: -5 / camera.zoom, dy: -5 / camera.zoom).contains(point) }) else { return nil }
+            return (index, point)
+        }
+        return (0..<(points.count - 1)).compactMap(candidate)
+    }
+
+    func freeHandles(for id: UUID) -> [(index: Int, point: CGPoint)] {
+        guard let connection = board?.connections.first(where: { $0.id == id }), connection.type == .free,
+              let shape = connectionPath(for: id) else { return [] }
+        let points: [CGPoint]
+        points = visibleFreeGuides(for: connection, shape: shape).map { CGPoint(x: $0.x, y: $0.y) }
+        return points.enumerated().compactMap { index, point in
+            guard !cardBounds.values.contains(where: { $0.insetBy(dx: -5 / camera.zoom, dy: -5 / camera.zoom).contains(point) }) else { return nil }
+            return (index, point)
+        }
+    }
+
+    func connectionHandles(for id: UUID) -> [(index: Int, point: CGPoint)] {
+        board?.connections.first(where: { $0.id == id })?.type == .free ? freeHandles(for: id) : polylineHandles(for: id)
+    }
+
+    private static func midpoint(_ segment: PathSegment) -> CGPoint {
+        switch segment {
+        case .line(let a, let b): CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        case .cubic(let a, let b, let c, let d):
+            CGPoint(x: (a.x + 3 * b.x + 3 * c.x + d.x) / 8, y: (a.y + 3 * b.y + 3 * c.y + d.y) / 8)
+        }
+    }
+
+    private static func nearestPoint(on shape: ConnectionPath, to point: CGPoint) -> CGPoint {
+        var candidates: [CGPoint] = []
+        for segment in shape.segments {
+            switch segment {
+            case .line(let a, let b):
+                let dx = b.x - a.x, dy = b.y - a.y
+                let denominator = dx * dx + dy * dy
+                let fraction = denominator > 0 ? min(1, max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / denominator)) : 0
+                candidates.append(CGPoint(x: a.x + fraction * dx, y: a.y + fraction * dy))
+            case .cubic:
+                candidates.append(contentsOf: ConnectionPath(points: [], segments: [segment]).sampledPoints(stepsPerCurve: 60))
+            }
+        }
+        return candidates.min { hypot($0.x - point.x, $0.y - point.y) < hypot($1.x - point.x, $1.y - point.y) } ?? point
+    }
+
+    private func routeHandle(at point: CGPoint) -> (index: Int, point: CGPoint)? {
+        guard let selectedConnectionID else { return nil }
+        return connectionHandles(for: selectedConnectionID).first { hypot($0.point.x - point.x, $0.point.y - point.y) <= 9 / camera.zoom }
+    }
+
+    private func drawMarkers() {
+        for connection in board?.connections ?? [] {
+            guard connection.appearance.startMarker != .none || connection.appearance.endMarker != .none,
+                  let shape = visibleShape(for: connection) else { continue }
+            let points = shape.sampledPoints(stepsPerCurve: 40)
+            guard let first = points.first, let last = points.last,
+                  let afterFirst = points.dropFirst().first(where: { hypot($0.x - first.x, $0.y - first.y) > 0.001 }),
+                  let beforeLast = points.dropLast().reversed().first(where: { hypot($0.x - last.x, $0.y - last.y) > 0.001 }) else { continue }
+            let color = connection.appearance.color.nativeColor.withAlphaComponent(connection.appearance.opacity)
+            drawMarker(connection.appearance.startMarker, at: worldToView(first), toward: worldToView(afterFirst), width: connection.appearance.width, color: color, ownCard: connection.a)
+            drawMarker(connection.appearance.endMarker, at: worldToView(last), toward: worldToView(beforeLast), width: connection.appearance.width, color: color, ownCard: connection.b)
+        }
+    }
+
+    private func drawMarker(_ marker: ConnectionMarker, at point: CGPoint, toward body: CGPoint, width: CGFloat, color: NSColor, ownCard: UUID) {
+        guard marker != .none else { return }
+        let length = max(9, width * 2.5) * camera.zoom
+        let distance = max(0.001, hypot(body.x - point.x, body.y - point.y))
+        let dx = (body.x - point.x) / distance, dy = (body.y - point.y) / distance
+        let path = NSBezierPath()
+        switch marker {
+        case .none: return
+        case .arrow:
+            path.move(to: point)
+            path.line(to: CGPoint(x: point.x + dx * length - dy * length * 0.45, y: point.y + dy * length + dx * length * 0.45))
+            path.line(to: CGPoint(x: point.x + dx * length + dy * length * 0.45, y: point.y + dy * length - dx * length * 0.45)); path.close()
+        case .dot:
+            path.appendOval(in: CGRect(x: point.x - length * 0.35, y: point.y - length * 0.35, width: length * 0.7, height: length * 0.7))
+        case .diamond:
+            for (index, offset) in [CGPoint(x: 0, y: -length * 0.45), CGPoint(x: length * 0.45, y: 0), CGPoint(x: 0, y: length * 0.45), CGPoint(x: -length * 0.45, y: 0)].enumerated() {
+                let vertex = CGPoint(x: point.x + offset.x, y: point.y + offset.y)
+                if index == 0 { path.move(to: vertex) } else { path.line(to: vertex) }
+            }
+            path.close()
+        }
+        NSGraphicsContext.saveGraphicsState()
+        for rectangle in cardBounds.filter({ $0.key != ownCard }).map(\.value) {
+            let other = viewRect(for: rectangle)
+            if path.bounds.intersects(other) {
+                let clip = NSBezierPath(rect: bounds)
+                clip.appendRect(other); clip.windingRule = .evenOdd; clip.addClip()
+            }
+        }
+        color.setFill(); path.fill()
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    func connectionPath(for id: UUID) -> ConnectionPath? {
+        if let preview = previewPath(for: id) { return preview }
+        if let drag = routeDrag, drag.id == id, drag.type == .free, routedBounds != cardBounds { return nil }
+        guard renderedRouteSignature == routeSignature || routeDrag?.id == id else { return nil }
+        return renderedPaths[id]
+    }
+
+    private func previewPath(for id: UUID) -> ConnectionPath? {
+        if routeDrag?.id == id, routeDragPreviewBounds == cardBounds, let preview = routeDragRenderedPreview { return preview }
+        if let preview = committedFreePreview, preview.geometry.id == id, preview.bounds == cardBounds,
+           let connection = board?.connections.first(where: { $0.id == id }),
+           ConnectionGeometry(connection) == preview.geometry || ConnectionGeometry(connection) == preview.priorGeometry {
+            return preview.path
+        }
+        return nil
+    }
+
+    private func visibleFreeGuides(for connection: Connection, shape: ConnectionPath) -> [MapPoint] {
+        if let drag = routeDrag, drag.id == connection.id, drag.type == .free {
+            if routeDragPreviewBounds == cardBounds, let guides = routeDragPreviewFreeGuides { return guides }
+            if drag.bounds == cardBounds { return drag.seedWaypoints }
+            guard routedBounds == cardBounds, geometryMatches(connection) else { return [] }
+        }
+        if let preview = committedFreePreview, preview.geometry.id == connection.id, preview.bounds == cardBounds,
+           ConnectionGeometry(connection) == preview.geometry || ConnectionGeometry(connection) == preview.priorGeometry { return preview.guides }
+        return connection.freeWaypoints.isEmpty ? shape.segments.map(Self.midpoint).map { MapPoint(x: $0.x, y: $0.y) } : connection.freeWaypoints
+    }
+
+    private func clearRoutePreview() {
+        routeDragRenderedPreview = nil; routeDragPreviewBounds = nil; routeDragPreviewFreeGuides = nil
+    }
+
+    private func cancelFreeDragRouting() {
+        freeDragRouteGeneration += 1
+        freeDragRouteTask?.cancel(); freeDragRouteTask = nil
+        pendingFreeDragRoute = nil; freeDragNeedsRouting = false
+    }
+
+    private func requestFreeDragRoute(_ connection: Connection, drag: RouteDrag) {
+        var edited = connection
+        edited.freeWaypoints = routeDragWaypoints
+        pendingFreeDragRoute = FreeDragRouteRequest(token: drag.token, connection: edited,
+            nodes: cardBounds.map { RoutingNode(id: $0.key, rect: $0.value) }, bounds: cardBounds)
+        guard freeDragRouteTask == nil else { return }
+        let generation = freeDragRouteGeneration
+        freeDragRouteTask = Task { [weak self] in
+            defer {
+                if let self, self.freeDragRouteGeneration == generation { self.freeDragRouteTask = nil }
+            }
+            while !Task.isCancelled {
+                guard let self, let request = self.pendingFreeDragRoute else { break }
+                self.pendingFreeDragRoute = nil
+                let path = await Task.detached(priority: .userInitiated) {
+                    ObstacleRouter.connectionPaths(connections: [request.connection], nodes: request.nodes)[request.connection.id]
+                }.value
+                guard !Task.isCancelled, self.freeDragRouteGeneration == generation,
+                      let current = self.routeDrag, current.token == request.token,
+                      self.cardBounds == request.bounds, self.window != nil, let path else { continue }
+                guard self.freeDragNeedsRouting else { continue }
+                if request.connection.freeWaypoints == self.routeDragWaypoints {
+                    self.routeDragRenderedPreview = path
+                    self.routeDragPreviewBounds = request.bounds
+                    self.routeDragPreviewFreeGuides = request.connection.freeWaypoints
+                } else if request.connection.freeWaypoints.indices.contains(current.index),
+                          self.routeDragWaypoints.indices.contains(current.index) {
+                    let prior = request.connection.freeWaypoints[current.index], latest = self.routeDragWaypoints[current.index]
+                    if let adapted = ObstacleRouter.freePreviewPath(path: path,
+                        from: CGPoint(x: prior.x, y: prior.y), to: CGPoint(x: latest.x, y: latest.y),
+                        obstacles: Array(self.cardBounds.values), clearance: CGFloat(request.connection.appearance.width / 2)) {
+                        self.routeDragRenderedPreview = adapted
+                        self.routeDragPreviewBounds = request.bounds
+                        self.routeDragPreviewFreeGuides = self.routeDragWaypoints
+                    }
+                }
+                self.invalidateCanvas()
+            }
+        }
+    }
+
+    override func resetCursorRects() {
+        for id in cardBounds.keys {
+            for handle in resizeHandles(for: id) {
+                let point = worldToView(handle.point)
+                let cursor: NSCursor = handle.axis == .height ? .resizeUpDown : handle.axis == .width ? .resizeLeftRight : .crosshair
+                addCursorRect(CGRect(x: point.x - 8, y: point.y - 8, width: 16, height: 16), cursor: cursor)
+            }
+        }
+        guard let id = selectedConnectionID, let connection = board?.connections.first(where: { $0.id == id }),
+              let points = connectionPath(for: id)?.points else { return }
+        for handle in connectionHandles(for: id) {
+            let point = worldToView(handle.point)
+            let horizontal = connection.type == .anchored && handle.index + 1 < points.count && abs(points[handle.index].y - points[handle.index + 1].y) < 0.001
+            let cursor: NSCursor = connection.type == .free ? .openHand : horizontal ? .resizeUpDown : .resizeLeftRight
+            addCursorRect(CGRect(x: point.x - 8, y: point.y - 8, width: 16, height: 16), cursor: cursor)
+        }
+    }
+
+    private func previewIsClear(_ points: [CGPoint]) -> Bool {
+        let obstacles = Array(cardBounds.values)
+        for (a, b) in zip(points, points.dropFirst()) {
+            for rectangle in obstacles {
+                let r = rectangle.insetBy(dx: 0.001, dy: 0.001)
+                var lower: CGFloat = 0, upper: CGFloat = 1
+                var enters = true
+                for (start, delta, minimum, maximum) in [(a.x, b.x - a.x, r.minX, r.maxX), (a.y, b.y - a.y, r.minY, r.maxY)] {
+                    if abs(delta) < 0.000_01 {
+                        if start < minimum || start > maximum { enters = false; break }
+                    } else {
+                        let u = (minimum - start) / delta, v = (maximum - start) / delta
+                        lower = max(lower, min(u, v)); upper = min(upper, max(u, v))
+                        if lower > upper { enters = false; break }
+                    }
+                }
+                if enters && upper > 0.000_01 && lower < 0.999_99 { return false }
+            }
+        }
+        return true
+    }
+
+    private func geometryMatches(_ connection: Connection) -> Bool {
+        routedConnections[connection.id].map { ConnectionGeometry($0) == ConnectionGeometry(connection) } ?? false
+    }
+
+    private func visibleShape(for connection: Connection) -> ConnectionPath? {
+        if let preview = previewPath(for: connection.id) { return preview }
+        if let drag = routeDrag, drag.id == connection.id, drag.type == .free, routedBounds != cardBounds { return nil }
+        if let cached = renderedPaths[connection.id], (geometryMatches(connection) || routeDrag?.id == connection.id),
+           routedBounds[connection.a] == cardBounds[connection.a], routedBounds[connection.b] == cardBounds[connection.b] { return cached }
+        return nil
+    }
+
+    private func bezierPath(for connection: Connection) -> NSBezierPath {
+        let path = NSBezierPath()
+        if let shape = visibleShape(for: connection) {
+            for (index, segment) in shape.segments.enumerated() {
+                switch segment {
+                case let .line(from, to):
+                    if index == 0 { path.move(to: worldToView(from)) }
+                    path.line(to: worldToView(to))
+                case let .cubic(from, control1, control2, to):
+                    if index == 0 { path.move(to: worldToView(from)) }
+                    path.curve(to: worldToView(to), controlPoint1: worldToView(control1), controlPoint2: worldToView(control2))
+                }
+            }
+        } else if routeDrag?.id != connection.id || routeDrag?.type != .free || routedBounds == cardBounds {
+            let points = displayPoints(connection)
+            if let first = points.first { path.move(to: worldToView(first)) }
+            for point in points.dropFirst() { path.line(to: worldToView(point)) }
+        }
+        return path
+    }
+
+    private func drawGrid(in dirtyRect: CGRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let spacing = CanvasMetrics.gridSpacing * camera.zoom * (camera.zoom < 0.45 ? 2 : 1)
+        let origin = worldToView(.zero)
+        let startX = origin.x + floor((dirtyRect.minX - origin.x) / spacing) * spacing
+        let startY = origin.y + floor((dirtyRect.minY - origin.y) / spacing) * spacing
+        context.setFillColor(NSColor.separatorColor.withAlphaComponent(0.30).cgColor)
+        context.beginPath()
+        for x in stride(from: startX, through: dirtyRect.maxX, by: spacing) {
+            for y in stride(from: startY, through: dirtyRect.maxY, by: spacing) {
+                context.addEllipse(in: CGRect(x: x - 0.65, y: y - 0.65, width: 1.3, height: 1.3))
+            }
+        }
+        context.fillPath()
+    }
+
+    private func fallbackPoints(_ connection: Connection) -> [CGPoint] {
+        guard let a = cardBounds[connection.a], let b = cardBounds[connection.b] else { return [] }
+        if connection.type == .free { return ObstacleRouter.floatingBoundaryPoints(from: a, to: b) }
+        guard let aPort = connection.aPort, let bPort = connection.bPort else {
+            return [CGPoint(x: a.midX, y: a.midY), CGPoint(x: b.midX, y: b.midY)]
+        }
+        if !connection.waypoints.isEmpty {
+            let points = [ClueCardGeometry.portPoint(aPort, in: a)] + connection.waypoints.map { CGPoint(x: $0.x, y: $0.y) } + [ClueCardGeometry.portPoint(bPort, in: b)]
+            if previewIsClear(points) { return points }
+            if let previous = routedLines[connection.id] { return previous }
+        }
+        return [ClueCardGeometry.portPoint(aPort, in: a), ClueCardGeometry.portPoint(bPort, in: b)]
+    }
+    private func displayPoints(_ connection: Connection) -> [CGPoint] {
+        guard geometryMatches(connection), routedConnections[connection.id]?.aPort == connection.aPort,
+              routedConnections[connection.id]?.bPort == connection.bPort,
+              var points = routedLines[connection.id], points.count > 1,
+              let oldA = routedBounds[connection.a], let oldB = routedBounds[connection.b],
+              let a = cardBounds[connection.a], let b = cardBounds[connection.b] else { return fallbackPoints(connection) }
+        guard a != oldA || b != oldB else { return points }
+        if connection.type == .free { return fallbackPoints(connection) }
+        guard points.count >= 4 else { return fallbackPoints(connection) }
+        guard let aPort = connection.aPort, let bPort = connection.bPort else { return fallbackPoints(connection) }
+        let start = ClueCardGeometry.portPoint(aPort, in: a), end = ClueCardGeometry.portPoint(bPort, in: b)
+        let verticalStart = abs(points[0].x - points[1].x) < 0.1
+        let verticalEnd = abs(points[points.count - 1].x - points[points.count - 2].x) < 0.1
+        points[0] = start
+        if verticalStart { points[1].x = start.x } else { points[1].y = start.y }
+        points[points.count - 1] = end
+        if verticalEnd { points[points.count - 2].x = end.x } else { points[points.count - 2].y = end.y }
+        return points
+    }
+
+    private func port(at point: CGPoint, targetOnly: Bool = false) -> (UUID, ConnectionPort)? {
+        let candidates = targetOnly ? (board?.cards.reversed().map(\.id) ?? []).filter { $0 != sourceCardID }
+            : selectedCardID.map { [$0] } ?? []
+        for id in candidates {
+            guard let rect = cardBounds[id] else { continue }
+            for port in ConnectionPort.allCases {
+                let anchor = ClueCardGeometry.portPoint(port, in: rect)
+                if hypot(anchor.x - point.x, anchor.y - point.y) < 11 / camera.zoom { return (id, port) }
+            }
+        }
+        return nil
+    }
+    private func card(at point: CGPoint) -> UUID? {
+        func contains(_ id: UUID) -> Bool {
+            cardBounds[id]?.contains(point) == true || detailsBounds[id]?.contains(point) == true
+        }
+        if let selectedCardID, contains(selectedCardID) { return selectedCardID }
+        return board?.cards.reversed().first(where: { contains($0.id) })?.id
+    }
+    private func connection(at point: CGPoint) -> UUID? {
+        let physical = worldToView(point)
+        for item in (board?.connections ?? []).reversed() {
+            let hitPath = CGMutablePath()
+            if let shape = visibleShape(for: item) {
+                for (index, segment) in shape.segments.enumerated() {
+                    switch segment {
+                    case let .line(from, to):
+                        if index == 0 { hitPath.move(to: worldToView(from)) }
+                        hitPath.addLine(to: worldToView(to))
+                    case let .cubic(from, control1, control2, to):
+                        if index == 0 { hitPath.move(to: worldToView(from)) }
+                        hitPath.addCurve(to: worldToView(to), control1: worldToView(control1), control2: worldToView(control2))
+                    }
+                }
+            } else if routeDrag?.id != item.id || routeDrag?.type != .free || routedBounds == cardBounds {
+                let points = displayPoints(item)
+                if let first = points.first { hitPath.move(to: worldToView(first)) }
+                for next in points.dropFirst() { hitPath.addLine(to: worldToView(next)) }
+            }
+            if hitPath.copy(strokingWithWidth: max(14, item.appearance.width + 8), lineCap: .round, lineJoin: .round, miterLimit: 2).contains(physical) { return item.id }
+        }
+        return nil
+    }
+    private static func distance(_ p: CGPoint, to a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y, denominator = dx * dx + dy * dy
+        if denominator == 0 { return hypot(p.x - a.x, p.y - a.y) }
+        let t = min(1, max(0, ((p.x - a.x) * dx + (p.y - a.y) * dy) / denominator))
+        return hypot(p.x - a.x - t * dx, p.y - a.y - t * dy)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let viewPoint = convert(event.locationInWindow, from: nil)
+        let point = viewToWorld(viewPoint)
+        if spacePressed || event.buttonNumber == 2 { beginPan(event); return }
+        if sourceCardID == nil, event.clickCount == 1, let handle = resizeHandle(at: point),
+           let card = board?.cards.first(where: { $0.id == handle.id }), let shell = cardBounds[handle.id] {
+            selectedCardID = handle.id
+            actions?.selectCard(handle.id)
+            resizeDrag = CardResizeDrag(id: handle.id, axis: handle.axis, origin: point, size: shell.size,
+                originalWidth: card.width, originalHeight: card.height)
+            NSCursor.crosshair.set(); return
+        }
+        if event.clickCount == 1, let handle = routeHandle(at: point), let id = selectedConnectionID,
+           let connection = board?.connections.first(where: { $0.id == id }),
+           let shape = connectionPath(for: id) {
+            let guides = connection.type == .free ? connection.freeWaypoints : connection.waypoints
+            let seed = connection.type == .free ? visibleFreeGuides(for: connection, shape: shape) : guides
+            cancelFreeDragRouting(); committedFreePreview = nil
+            clearRoutePreview()
+            routeDrag = RouteDrag(id: id, type: connection.type, index: handle.index, origin: point, points: shape.points, path: shape, bounds: cardBounds,
+                aPort: connection.aPort, bPort: connection.bPort, originalWaypoints: guides, seedWaypoints: seed)
+            routeDragWaypoints = guides
+            if connection.type == .free { NSCursor.closedHand.set() }
+            else { (abs(shape.points[handle.index].y - shape.points[handle.index + 1].y) < 0.001 ? NSCursor.resizeUpDown : NSCursor.resizeLeftRight).set() }
+            return
+        }
+        if let source = sourceCardID, let sourcePort {
+            if finishFreeConnection(at: point) { return }
+            if let (target, targetPort) = port(at: point, targetOnly: true) {
+                actions?.connect(source, sourcePort, target, targetPort); cancelConnection(); return
+            }
+            // An arbitrary body click never chooses the target side.
+            cancelConnection()
+            if let id = card(at: point) { actions?.selectCard(id); actions?.selectConnection(nil); return }
+        } else if let (id, port) = port(at: point) {
+            sourceCardID = id; sourcePort = port; previewPoint = portPoint(for: id, port: port); invalidateCanvas(); return
+        }
+        cancelConnection()
+        if let id = connection(at: point) {
+            actions?.selectCard(nil); actions?.selectConnection(id)
+            if event.clickCount == 2 { actions?.editConnection(id) }
+        } else {
+            actions?.selectCard(nil); actions?.selectConnection(nil)
+            if event.clickCount == 2 { actions?.newCard(MapPoint(x: point.x, y: point.y)) }
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        let local = convert(point, from: superview)
+        let world = viewToWorld(local)
+        if hit != nil, spacePressed || sourceCardID != nil || resizeHandle(at: world) != nil || routeHandle(at: world) != nil || port(at: world) != nil { return self }
+        return hit
+    }
+    override func mouseDragged(with event: NSEvent) {
+        if panStartPoint != nil { continuePan(event); return }
+        if let drag = resizeDrag {
+            let point = viewToWorld(convert(event.locationInWindow, from: nil))
+            guard drag.didMove || hypot(point.x - drag.origin.x, point.y - drag.origin.y) > 1 else { return }
+            resizeDrag?.didMove = true
+            let width = drag.axis == .height ? drag.size.width : drag.size.width + point.x - drag.origin.x
+            let height = drag.axis == .width ? drag.size.height : drag.size.height + point.y - drag.origin.y
+            resizeHostedCard(drag.id, width: width, height: height, final: false)
+            return
+        }
+        if let drag = routeDrag {
+            let point = viewToWorld(convert(event.locationInWindow, from: nil))
+            if drag.type == .free {
+                routeDragWaypoints = drag.seedWaypoints
+                if routeDragWaypoints.indices.contains(drag.index) {
+                    routeDragWaypoints[drag.index] = MapPoint(x: drag.seedWaypoints[drag.index].x + point.x - drag.origin.x,
+                                                            y: drag.seedWaypoints[drag.index].y + point.y - drag.origin.y)
+                }
+                if let connection = board?.connections.first(where: { $0.id == drag.id }),
+                   drag.seedWaypoints.indices.contains(drag.index), routeDragWaypoints.indices.contains(drag.index) {
+                    let prior = drag.seedWaypoints[drag.index], latest = routeDragWaypoints[drag.index]
+                    let preview = drag.bounds == cardBounds ? ObstacleRouter.freePreviewPath(path: drag.path,
+                        from: CGPoint(x: prior.x, y: prior.y), to: CGPoint(x: latest.x, y: latest.y),
+                        obstacles: Array(cardBounds.values), clearance: CGFloat(connection.appearance.width / 2)) : nil
+                    freeDragNeedsRouting = preview == nil
+                    if let preview {
+                        routeDragRenderedPreview = preview; routeDragPreviewBounds = cardBounds
+                        routeDragPreviewFreeGuides = routeDragWaypoints; pendingFreeDragRoute = nil
+                    }
+                    else { requestFreeDragRoute(connection, drag: drag) }
+                }
+                actions?.freeRouteChanged(drag.id, routeDragWaypoints, false)
+            } else if let aPort = drag.aPort, let bPort = drag.bPort {
+                routeDragWaypoints = PolylineEditing.movedWaypoints(points: drag.points, segmentIndex: drag.index,
+                    delta: CGPoint(x: point.x - drag.origin.x, y: point.y - drag.origin.y), sourcePort: aPort, targetPort: bPort)
+                routeDragPreview = [drag.points[0]] + routeDragWaypoints.map { CGPoint(x: $0.x, y: $0.y) } + [drag.points[drag.points.count - 1]]
+                if let connection = board?.connections.first(where: { $0.id == drag.id }), let preview = routeDragPreview {
+                    routeDragRenderedPreview = ObstacleRouter.anchoredPreviewPath(points: preview, style: connection.style,
+                                                                                  obstacles: Array(cardBounds.values))
+                    routeDragPreviewBounds = cardBounds
+                }
+                actions?.routeChanged(drag.id, routeDragWaypoints, false)
+            }
+            invalidateCanvas()
+            return
+        }
+        guard sourceCardID != nil else { return }
+        let point = viewToWorld(convert(event.locationInWindow, from: nil))
+        let hit = port(at: point, targetOnly: true)
+        targetCardID = newConnectionType == .free ? hit?.0 ?? card(at: point) : hit?.0
+        if targetCardID == sourceCardID { targetCardID = nil }
+        targetPort = newConnectionType == .free ? nil : hit?.1
+        previewPoint = hit.flatMap { portPoint(for: $0.0, port: $0.1) } ?? point
+        invalidateCanvas()
+    }
+    override func mouseUp(with event: NSEvent) {
+        if panStartPoint != nil { endPan(); return }
+        if let drag = resizeDrag {
+            if drag.didMove, let shell = cardBounds[drag.id] { actions?.resizeCard(drag.id, Double(shell.width), Double(shell.height), true) }
+            resizeDrag = nil; invalidateCanvas(); return
+        }
+        if let drag = routeDrag {
+            if drag.type == .free {
+                let guides = PolylineEditing.normalizedFreeWaypoints(routeDragWaypoints)
+                if routeDragPreviewBounds == cardBounds, let preview = routeDragRenderedPreview,
+                   let actualGuides = routeDragPreviewFreeGuides, var connection = board?.connections.first(where: { $0.id == drag.id }) {
+                    connection.freeWaypoints = guides
+                    let prior = board?.connections.first(where: { $0.id == drag.id }).map(ConnectionGeometry.init)
+                    if renderedPaths[drag.id] != nil, routedBounds == cardBounds, geometryMatches(connection) {
+                        // A pause during the gesture may already have completed
+                        // this exact route; the unchanged final callback will not
+                        // schedule another solve to retire a newly created bridge.
+                        committedFreePreview = nil
+                    } else {
+                        committedFreePreview = CommittedFreePreview(path: preview, geometry: ConnectionGeometry(connection), priorGeometry: prior, bounds: cardBounds,
+                            guides: PolylineEditing.normalizedFreeWaypoints(actualGuides))
+                    }
+                }
+                actions?.freeRouteChanged(drag.id, guides, true)
+            } else if let aPort = drag.aPort, let bPort = drag.bPort {
+                let waypoints = routeDragPreview.map { PolylineEditing.normalizedWaypoints(points: $0, sourcePort: aPort, targetPort: bPort) } ?? drag.originalWaypoints
+                actions?.routeChanged(drag.id, waypoints, true)
+            }
+            cancelFreeDragRouting()
+            routeDrag = nil; routeDragWaypoints = []; routeDragPreview = nil; clearRoutePreview()
+            invalidateCanvas(); return
+        }
+        let point = viewToWorld(convert(event.locationInWindow, from: nil))
+        if finishFreeConnection(at: point) { return }
+        if let source = sourceCardID, let sourcePort, let (target, targetPort) = port(at: point, targetOnly: true) {
+            actions?.connect(source, sourcePort, target, targetPort); cancelConnection()
+        } else if sourceCardID != nil { targetCardID = nil; targetPort = nil; invalidateCanvas() }
+    }
+    override func otherMouseDown(with event: NSEvent) { beginPan(event) }
+    private func finishFreeConnection(at point: CGPoint) -> Bool {
+        guard newConnectionType == .free, let sourceCardID,
+              let target = port(at: point, targetOnly: true)?.0 ?? card(at: point), target != sourceCardID else { return false }
+        actions?.connectFreely(sourceCardID, target)
+        cancelConnection()
+        return true
+    }
+    override func otherMouseDragged(with event: NSEvent) { continuePan(event) }
+    override func otherMouseUp(with event: NSEvent) { endPan() }
+    private func beginPan(_ event: NSEvent) {
+        panStartPoint = convert(event.locationInWindow, from: nil); panStartCenter = camera.center
+        NSCursor.closedHand.push()
+    }
+    private func continuePan(_ event: NSEvent) {
+        guard let start = panStartPoint, let original = panStartCenter else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        camera.center = CGPoint(x: original.x - (point.x - start.x) / camera.zoom,
+                                y: original.y - (point.y - start.y) / camera.zoom)
+        repositionHosts(); reportViewport(); invalidateCanvas()
+    }
+    private func endPan() {
+        if panStartPoint != nil { NSCursor.pop() }
+        panStartPoint = nil; panStartCenter = nil
+    }
+    override func scrollWheel(with event: NSEvent) {
+        if event.modifierFlags.contains(.command) {
+            setZoom(camera.zoom * exp(event.scrollingDeltaY * 0.012), anchoredAt: convert(event.locationInWindow, from: nil))
+        } else { panBy(viewDelta: CGPoint(x: event.scrollingDeltaX, y: event.scrollingDeltaY)) }
+    }
+    override func magnify(with event: NSEvent) {
+        setZoom(camera.zoom * (1 + event.magnification), anchoredAt: convert(event.locationInWindow, from: nil))
+    }
+
+    func handleCardClick(_ id: UUID, event: NSEvent, allowsEditing: Bool = true) -> Bool {
+        if sourceCardID != nil { return true }
+        actions?.selectConnection(nil); actions?.selectCard(id)
+        if allowsEditing, event.clickCount == 2 { actions?.editCard(id); return true }
+        return false
+    }
+    func moveHostedCard(_ id: UUID, to point: CGPoint, final: Bool) {
+        guard point.x.isFinite, point.y.isFinite else { return }
+        if var world = cardBounds[id], let host = hosts[id] {
+            let delta = CGPoint(x: point.x - world.minX, y: point.y - world.minY)
+            world.origin = point; cardBounds[id] = world; host.frame = viewRect(for: world)
+            if var details = detailsBounds[id] {
+                details.origin.x += delta.x; details.origin.y += delta.y
+                detailsBounds[id] = details; detailHosts[id]?.frame = viewRect(for: details)
+            }
+            fullCardBounds[id] = detailsBounds[id].map { world.union($0) } ?? world
+            updateDragHandle(cardID: id); scheduleRoutes(); invalidateCanvas()
+        }
+        actions?.moveCard(id, MapPoint(x: point.x, y: point.y), final)
+    }
+    func resizeHostedCard(_ id: UUID, width: CGFloat, height: CGFloat?, final: Bool) {
+        guard width.isFinite, height?.isFinite != false, var liveBoard = board,
+              let index = liveBoard.cards.firstIndex(where: { $0.id == id }), let actions else { return }
+        let card = liveBoard.cards[index]
+        let boundedWidth = min(CGFloat(ClueCard.widthRange.upperBound), max(CGFloat(ClueCard.widthRange.lowerBound), width))
+        let boundedHeight = height.map { min(CGFloat(ClueCard.heightRange.upperBound), max(ClueCardGeometry.minimumHeight(card), $0)) }
+        liveBoard.cards[index].width = Double(boundedWidth)
+        liveBoard.cards[index].height = boundedHeight.map(Double.init)
+        board = liveBoard
+        synchronizeHosts(MapCanvasView(board: liveBoard, selectedCardID: selectedCardID,
+            selectedConnectionID: selectedConnectionID, actions: actions, cardContent: contentFactory,
+            newConnectionType: newConnectionType))
+        scheduleRoutes(); invalidateCanvas()
+        actions.resizeCard(id, Double(boundedWidth), boundedHeight.map(Double.init), final)
+    }
+    private func cancelConnection() {
+        sourceCardID = nil; sourcePort = nil; previewPoint = nil; targetCardID = nil; targetPort = nil; invalidateCanvas()
+    }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 { spacePressed = true; NSCursor.openHand.set(); return }
+        if event.keyCode == 53 {
+            cancelFreeDragRouting(); committedFreePreview = nil
+            if let drag = routeDrag {
+                if drag.type == .free { actions?.freeRouteChanged(drag.id, drag.originalWaypoints, true) }
+                else { actions?.routeChanged(drag.id, drag.originalWaypoints, true) }
+            }
+            if let drag = resizeDrag { resizeHostedCard(drag.id, width: CGFloat(drag.originalWidth), height: drag.originalHeight.map { CGFloat($0) }, final: true) }
+            resizeDrag = nil
+            routeDrag = nil; routeDragPreview = nil; clearRoutePreview(); routeDragWaypoints = []
+            cancelConnection(); return
+        }
+        if event.keyCode == 51 || event.keyCode == 117 { actions?.deleteSelection(); return }
+        super.keyDown(with: event)
+    }
+    override func keyUp(with event: NSEvent) {
+        if event.keyCode == 49 { spacePressed = false; NSCursor.arrow.set(); return }
+        super.keyUp(with: event)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard event.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: event) }
+        if event.charactersIgnoringModifiers?.lowercased() == "v" { paste(nil); return true }
+        return super.performKeyEquivalent(with: event)
+    }
+    @objc func paste(_ sender: Any?) { actions?.paste(visibleWorldCenter) }
+    override func menu(for event: NSEvent) -> NSMenu? {
+        contextPoint = viewToWorld(convert(event.locationInWindow, from: nil))
+        if card(at: contextPoint) == nil, let edge = connection(at: contextPoint) {
+            actions?.selectConnection(edge)
+            let menu = NSMenu()
+            addMenuItem("Edit connection…", action: #selector(contextEditConnection), to: menu)
+            addMenuItem("Delete connection", action: #selector(contextDelete), to: menu)
+            return menu
+        }
+        return contextMenu(cardID: card(at: contextPoint))
+    }
+    func contextMenu(cardID: UUID?) -> NSMenu {
+        let menu = NSMenu()
+        if let cardID {
+            actions?.selectCard(cardID)
+            addMenuItem("Edit card…", action: #selector(contextEdit), to: menu)
+            if let card = board?.cards.first(where: { $0.id == cardID }), ClueCardGeometry.hasDetails(card) {
+                addMenuItem("Expand / collapse details", action: #selector(contextToggleDetails), to: menu)
+            }
+            menu.addItem(.separator()); addMenuItem("Delete card", action: #selector(contextDelete), to: menu)
+        } else {
+            addMenuItem("New card here", action: #selector(contextNew), to: menu)
+            addMenuItem("Paste text, links or images", action: #selector(contextPaste), to: menu)
+        }
+        return menu
+    }
+    private func addMenuItem(_ title: String, action: Selector, to menu: NSMenu) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
+    }
+    @objc private func contextNew() { actions?.newCard(MapPoint(x: contextPoint.x, y: contextPoint.y)) }
+    @objc private func contextPaste() { actions?.paste(MapPoint(x: contextPoint.x, y: contextPoint.y)) }
+    @objc private func contextDelete() { actions?.deleteSelection() }
+    @objc private func contextEdit() { if let selectedCardID { actions?.editCard(selectedCardID) } }
+    @objc private func contextEditConnection() { if let selectedConnectionID { actions?.editConnection(selectedConnectionID) } }
+    @objc private func contextToggleDetails() { if let selectedCardID { actions?.toggleDetails(selectedCardID) } }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { imageURLs(from: sender).isEmpty ? [] : .copy }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = imageURLs(from: sender); guard !urls.isEmpty else { return false }
+        let point = viewToWorld(convert(sender.draggingLocation, from: nil))
+        actions?.dropFiles(urls, MapPoint(x: point.x, y: point.y), card(at: point)); return true
+    }
+    private func imageURLs(from sender: NSDraggingInfo) -> [URL] {
+        (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+}
+
+@MainActor
+private final class ClueCardHostView: NSHostingView<AnyView> {
+    weak var canvas: ClueCanvasDocumentView?
+    var visualCard: ClueCard
+    var renderScale: CGFloat
+    let section: ClueMapCardSection
+    private var sizeUpdateScheduled = false
+    private var clickStart: CGPoint?
+    private var didDrag = false
+    init(card: ClueCard, renderScale: CGFloat, section: ClueMapCardSection, rootView: AnyView) {
+        visualCard = card; self.renderScale = renderScale; self.section = section
+        super.init(rootView: rootView); sizingOptions = [.intrinsicContentSize]
+        setAccessibilityIdentifier(section == .details ? "clue-card-details-\(card.id.uuidString)" : "clue-card-\(card.id.uuidString)")
+        registerForDraggedTypes([.fileURL])
+    }
+    required init(rootView: AnyView) {
+        visualCard = ClueCard(header: ""); renderScale = 1; section = .shell; super.init(rootView: rootView)
+    }
+    @MainActor required dynamic init?(coder aDecoder: NSCoder) { nil }
+    override func layout() {
+        super.layout()
+        guard !sizeUpdateScheduled else { return }
+        sizeUpdateScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.sizeUpdateScheduled = false; self.canvas?.hostSizeChanged(cardID: self.visualCard.id, section: self.section)
+        }
+    }
+    override func mouseDown(with event: NSEvent) {
+        _ = canvas?.handleCardClick(visualCard.id, event: event, allowsEditing: false)
+        clickStart = convert(event.locationInWindow, from: nil)
+        didDrag = false
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let clickStart else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if hypot(point.x - clickStart.x, point.y - clickStart.y) > 3 { didDrag = true }
+    }
+    override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        if clickStart != nil, !didDrag, bounds.contains(point) { canvas?.actions?.editCard(visualCard.id) }
+        clickStart = nil
+    }
+    override func scrollWheel(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        var node = super.hitTest(convert(point, to: superview))
+        while let view = node, view !== self {
+            if let scroll = view as? NSScrollView, (scroll.documentView?.bounds.height ?? 0) > scroll.contentView.bounds.height + 1 {
+                scroll.scrollWheel(with: event); return
+            }
+            node = view.superview
+        }
+        canvas?.scrollWheel(with: event)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden else { return nil }
+        let local = convert(point, from: superview)
+        if bounds.contains(local), let button = disclosureButton(in: self) {
+            let buttonPoint = button.convert(local, from: self)
+            if button.bounds.contains(buttonPoint), !button.isHidden, button.isEnabled { return button }
+        }
+        let hit = super.hitTest(point)
+        guard bounds.contains(local) else { return hit }
+        var candidate = hit
+        while let view = candidate, view !== self {
+            if view is NSControl || view is AVPlayerView || view.accessibilityRole() == .button { return hit }
+            candidate = view.superview
+        }
+        return self
+    }
+    private func disclosureButton(in view: NSView) -> NSButton? {
+        if let button = view as? NSButton, button.identifier?.rawValue == "clue-map-disclosure-\(visualCard.id.uuidString)" { return button }
+        for child in view.subviews { if let button = disclosureButton(in: child) { return button } }
+        return nil
+    }
+    override func menu(for event: NSEvent) -> NSMenu? { canvas?.contextMenu(cardID: visualCard.id) }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let canvas else { return false }
+        let urls = (sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !urls.isEmpty else { return false }
+        let point = canvas.viewToWorld(canvas.convert(sender.draggingLocation, from: nil))
+        canvas.actions?.dropFiles(urls, MapPoint(x: point.x, y: point.y), visualCard.id); return true
+    }
+}
+
+/// Draws edge-centered dots above card hosts without blocking card controls.
+/// The canvas owns hit testing, so the entire visible circle initiates a drag.
+@MainActor
+private final class CanvasPortOverlayView: NSView {
+    weak var canvas: ClueCanvasDocumentView?
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { canvas?.drawConnectionHandles() }
+}
+
+@MainActor
+private final class CardDragHandleView: NSView {
+    weak var canvas: ClueCanvasDocumentView?
+    let cardID: UUID
+    private var startMousePoint: CGPoint?
+    private var startCardOrigin: CGPoint?
+    private var didMove = false
+    init(cardID: UUID) {
+        self.cardID = cardID; super.init(frame: .zero)
+        setAccessibilityIdentifier("clue-card-drag-\(cardID.uuidString)")
+        setAccessibilityLabel("Drag card"); setAccessibilityRole(.group)
+    }
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        guard let canvas else { return }
+        canvas.window?.makeFirstResponder(canvas)
+        if canvas.handleCardClick(cardID, event: event) { return }
+        startMousePoint = canvas.viewToWorld(canvas.convert(event.locationInWindow, from: nil))
+        startCardOrigin = canvas.cardBounds[cardID]?.origin; didMove = false; NSCursor.closedHand.push()
+    }
+    override func mouseDragged(with event: NSEvent) {
+        guard let canvas, let startMousePoint, let startCardOrigin else { return }
+        let point = canvas.viewToWorld(canvas.convert(event.locationInWindow, from: nil))
+        let origin = CGPoint(x: startCardOrigin.x + point.x - startMousePoint.x, y: startCardOrigin.y + point.y - startMousePoint.y)
+        if hypot(point.x - startMousePoint.x, point.y - startMousePoint.y) > 1 { didMove = true }
+        if didMove { canvas.moveHostedCard(cardID, to: origin, final: false) }
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard let canvas, startMousePoint != nil else { return }
+        if didMove, let origin = canvas.cardBounds[cardID]?.origin { canvas.moveHostedCard(cardID, to: origin, final: true) }
+        let edit = !didMove
+        startMousePoint = nil; startCardOrigin = nil; didMove = false; NSCursor.pop()
+        if edit { canvas.actions?.editCard(cardID) }
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+    override func menu(for event: NSEvent) -> NSMenu? { canvas?.contextMenu(cardID: cardID) }
+}

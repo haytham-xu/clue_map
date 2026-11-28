@@ -1,0 +1,790 @@
+import AppKit
+import AVFoundation
+import AVKit
+import ClueMapCore
+import Darwin
+import Foundation
+
+/// Opt-in integration verification with an explicit, isolated data directory.
+@MainActor
+enum AppSmokeTest {
+    static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-editor") {
+            await runEditorChecks(store: store, reportURL: reportURL)
+            return
+        }
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        var metrics: [String: Double] = [:]
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            guard store.isReady, let first = store.currentBoard, let card = first.cards.first else {
+                throw SmokeError("Demo workspace did not load")
+            }
+            store.newConnectionType = .anchored
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-board.png"))
+            checks["rendered_main_window"] = NSApp.windows.contains { $0.isVisible && $0.contentView != nil }
+            let originalPoint = card.position
+            guard let window = NSApp.windows.first(where: { $0.isVisible }), let root = window.contentView,
+                  let canvasView = findCanvas(in: root), let initialBounds = canvasView.canvas.cardBounds[card.id] else {
+                throw SmokeError("Native canvas did not contain the rendered card")
+            }
+            let canvas = canvasView.canvas
+            let start = CGPoint(x: initialBounds.minX + 90, y: initialBounds.minY + 22)
+            let end = CGPoint(x: start.x + 48, y: start.y + 32)
+            guard let handle = canvas.hitTest(canvasView.worldToView(start)) else { throw SmokeError("No native header hit target") }
+            checks["header_drag_hit_target"] = NSStringFromClass(type(of: handle)).contains("CardDragHandleView")
+            handle.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: canvasView, window: window))
+            handle.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: canvasView, window: window))
+            handle.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: canvasView, window: window))
+            checks["card_move"] = store.currentBoard?.cards.first?.position != originalPoint
+            store.undo()
+            checks["move_undo"] = store.currentBoard?.cards.first?.position == originalPoint
+            await settle()
+            let initialPorts = ConnectionPort.allCases.compactMap { canvas.portPoint(for: card.id, port: $0) }
+            let initialEndpoints = canvas.routedLines.mapValues { [$0.first, $0.last] }
+            let disclosureID = "clue-map-disclosure-" + card.id.uuidString
+            guard let disclosure = findButton(in: canvas, identifier: disclosureID) else { throw SmokeError("No native details button") }
+            let clickPoint = disclosure.convert(CGPoint(x: disclosure.bounds.midX, y: disclosure.bounds.midY), to: canvas)
+            checks["details_click_hit_target"] = canvas.hitTest(clickPoint) is NSButton
+            disclosure.performClick(nil)
+            checks["details_expanded"] = store.currentBoard?.cards.first?.isDetailsExpanded == true
+            await settle()
+            checks["details_resize_native_view"] = (canvas.fullCardBounds[card.id]?.height ?? 0) > initialBounds.height
+            checks["details_keep_shell_bounds"] = canvas.cardBounds[card.id] == initialBounds
+            checks["details_keep_all_four_ports"] = ConnectionPort.allCases.compactMap { canvas.portPoint(for: card.id, port: $0) } == initialPorts
+            checks["details_keep_line_endpoints"] = canvas.routedLines.mapValues { [$0.first, $0.last] } == initialEndpoints
+            checks["details_bottom_port_clear_gap"] = (canvas.detailsBounds[card.id]?.minY ?? 0) > initialBounds.maxY + 12
+            checks["native_routed_lines"] = canvas.routedLines.count == first.connections.count
+            checks["native_endpoints_match_chosen_ports"] = endpointsMatch(canvas: canvas, board: first)
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-details.png"))
+            findButton(in: canvas, identifier: disclosureID)?.performClick(nil)
+            await settle()
+            checks["details_clicked_closed"] = store.currentBoard?.cards.first?.isDetailsExpanded == false
+            if first.cards.count >= 3 {
+                let source = first.cards[1].id, target = first.cards[2].id
+                store.selectCard(source)
+                await settle()
+                if let from = canvas.portPoint(for: source, port: .right),
+                   let to = canvas.portPoint(for: target, port: .left), let targetRect = canvas.cardBounds[target] {
+                    let bodyPoint = CGPoint(x: targetRect.midX, y: targetRect.minY + 24)
+                    checks["source_dot_native_hit_target"] = canvas.hitTest(canvasView.worldToView(from)) === canvas
+                    canvas.mouseDown(with: try mouse(.leftMouseDown, at: from, viewport: canvasView, window: window))
+                    canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: bodyPoint, viewport: canvasView, window: window))
+                    canvas.mouseUp(with: try mouse(.leftMouseUp, at: bodyPoint, viewport: canvasView, window: window))
+                    checks["body_drop_does_not_choose_target_port"] = store.currentBoard?.connections.contains { $0.connects(source, target) } == false
+                    canvas.mouseDown(with: try mouse(.leftMouseDown, at: to, viewport: canvasView, window: window))
+                    canvas.mouseUp(with: try mouse(.leftMouseUp, at: to, viewport: canvasView, window: window))
+                    checks["native_connect_gesture"] = store.currentBoard?.connections.contains { $0.connects(source, target) } == true
+                    let created = store.currentBoard?.connections.first { $0.connects(source, target) }
+                    checks["native_gesture_binds_both_chosen_ports"] = created?.a == source && created?.aPort == .right && created?.bPort == .left
+                    await settle()
+                    checks["new_connection_keeps_existing_endpoints"] = first.connections.allSatisfy { canvas.routedLines[$0.id].map { [$0.first, $0.last] } == initialEndpoints[$0.id] }
+                    store.undo()
+                }
+            }
+            await settle()
+            let center = CGPoint(x: canvasView.bounds.midX + 70, y: canvasView.bounds.midY - 30)
+            let anchoredWorld = canvasView.viewToWorld(center)
+            canvasView.setZoom(1.2, anchoredAtViewPoint: center)
+            await settle()
+            checks["native_magnification"] = abs((store.currentBoard?.viewport.magnification ?? 0) - 1.2) < 0.01
+            let afterZoom = canvasView.viewToWorld(center)
+            checks["zoom_anchor_stable"] = hypot(afterZoom.x - anchoredWorld.x, afterZoom.y - anchoredWorld.y) < 0.1
+            canvasView.setZoom(2)
+            if let rect = canvas.cardBounds[card.id] { canvasView.focus(center: MapPoint(x: rect.midX, y: rect.midY)) }
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-zoom-2x.png"))
+            checks["zoom_two_x_layout"] = abs(canvasView.cameraViewport.magnification - 2) < 0.01
+            canvasView.setZoom(1)
+            canvasView.focus(center: first.viewport.origin)
+            await settle()
+            if let second = store.workspace.boards.first(where: { $0.id != first.id }) {
+                store.selectBoard(second.id)
+                await settle()
+                checks["native_board_switch"] = canvas.board?.id == second.id
+                    && Set(canvas.cardBounds.keys) == Set(second.cards.map(\.id))
+                let before = store.currentBoard?.cards.count ?? 0
+                if let newID = store.createCard(blocks: [ContentBlock(kind: .text, text: "integration check")]) {
+                    store.selectCard(newID)
+                    store.deleteSelection()
+                    store.undo()
+                    checks["delete_undo"] = store.currentBoard?.cards.contains(where: { $0.id == newID }) == true
+                    store.undo()
+                }
+                checks["board_independence"] = store.workspace.boards.first(where: { $0.id == first.id })?.cards.count == first.cards.count
+                    && store.currentBoard?.cards.count == before
+                store.selectBoard(first.id)
+            }
+            if let edge = first.connections.first {
+                store.selectConnection(edge.id)
+                for style in ConnectionStyle.allCases {
+                    store.setConnectionStyle(edge.id, style: style)
+                    await settle()
+                    checks["style_" + style.rawValue] = store.currentBoard?.connections.first(where: { $0.id == edge.id })?.style == style
+                    checks["style_ports_" + style.rawValue] = store.currentBoard.map { endpointsMatch(canvas: canvas, board: $0) } ?? false
+                    try screenshot(to: reportURL.appendingPathComponent("clue-map-style-" + style.rawValue + ".png"))
+                }
+                store.setConnectionStyle(edge.id, style: .polyline)
+                store.clearSelection()
+            }
+            store.createBoard(name: "Camera check")
+            await settle()
+            checks["new_board_camera_center"] = hypot(canvasView.visibleWorldCenter.x, canvasView.visibleWorldCenter.y) < 0.1
+            if let id = store.createCard(header: "Centered card") {
+                await settle()
+                if let rect = canvas.cardBounds[id] {
+                    let shown = canvasView.worldToView(CGPoint(x: rect.midX, y: rect.midY))
+                    checks["new_card_centered"] = abs(shown.x - canvasView.bounds.midX) < 1 && abs(shown.y - canvasView.bounds.midY) < 60
+                }
+            }
+            canvasView.focus(center: MapPoint(x: -20_000, y: -12_000))
+            await settle()
+            checks["unbounded_negative_camera"] = canvasView.visibleWorldCenter.x < -19_000 && canvasView.visibleWorldCenter.y < -11_000
+            if let id = store.createCard(header: "Negative coordinates") {
+                await settle()
+                checks["negative_card_visible"] = (canvas.cardBounds[id]?.minX ?? 0) < -19_000
+            }
+            canvasView.panBy(viewDelta: CGPoint(x: 100_000, y: 80_000))
+            await settle()
+            checks["camera_has_no_scroll_boundary"] = abs(canvasView.visibleWorldCenter.x) > 30_000
+            store.selectBoard(first.id)
+            await settle()
+            await store.flush()
+            let reloaded = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+            checks["persisted_workspace"] = reloaded == store.workspace
+            let imageIDs = store.workspace.boards.flatMap(\.cards).flatMap { $0.content + $0.details }.compactMap(\.assetID)
+            checks["managed_images"] = !imageIDs.isEmpty && imageIDs.allSatisfy { id in
+                guard let url = try? store.assets.url(for: id) else { return false }
+                return FileManager.default.fileExists(atPath: url.path)
+            }
+            let a = UUID(), b = UUID(), obstacle = UUID()
+            let nodes = [RoutingNode(id: a, rect: CGRect(x: 30, y: 30, width: 150, height: 130)),
+                         RoutingNode(id: b, rect: CGRect(x: 650, y: 30, width: 150, height: 130)),
+                         RoutingNode(id: obstacle, rect: CGRect(x: 300, y: 0, width: 200, height: 250))]
+            let path = ObstacleRouter.route(from: a, to: b, nodes: nodes)
+            checks["route_detours"] = path.count > 2
+            let expanded = [nodes[0], nodes[1], RoutingNode(id: obstacle, rect: CGRect(x: 300, y: 0, width: 200, height: 420))]
+            let updated = ObstacleRouter.route(from: a, to: b, nodes: expanded)
+            checks["route_updates_bounds"] = updated.count > 2
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-final.png"))
+            if let imageCard = store.currentBoard?.cards.first(where: { $0.content.contains { $0.kind == .image } }) {
+                store.editCard(imageCard.id)
+                await settle()
+                if let sheet = cardEditorWindow(excluding: window) {
+                    checks["native_mixed_content_editor"] = true
+                    checks["editor_has_no_type_dropdown"] = sheet.contentView.map { !containsPopup(in: $0) } ?? false
+                    try screenshot(to: reportURL.appendingPathComponent("clue-map-editor.png"), window: sheet)
+                } else { checks["native_mixed_content_editor"] = false }
+                store.editor = nil
+                await settle()
+            }
+            // Exercise the actual hosting-view canvas at the user's expected scale.
+            let imageID = imageIDs.first
+            while (store.currentBoard?.cards.count ?? 0) < 15 {
+                let index = store.currentBoard?.cards.count ?? 0
+                var blocks = [ContentBlock(kind: .text, text: "Card \(index + 1)\nContent and dynamic sizing check.")]
+                if index.isMultiple(of: 3), let imageID { blocks.append(ContentBlock(kind: .image, assetID: imageID)) }
+                if let id = store.createCard(blocks: blocks, header: "Card \(index + 1)") {
+                    store.connect(card.id, from: .right, id, to: .left)
+                }
+            }
+            let stressCards = store.currentBoard?.cards ?? []
+            for (index, item) in stressCards.enumerated() {
+                let position = MapPoint(x: 40 + Double(index % 5) * 360, y: 40 + Double(index / 5) * 360)
+                store.moveCard(item.id, to: position, final: false)
+                store.moveCard(item.id, to: position, final: true)
+            }
+            canvasView.focus(center: first.viewport.origin)
+            store.selectCard(card.id)
+            await settle()
+            checks["fifteen_native_containers"] = canvas.cardBounds.count == 15
+            if let rect = canvas.cardBounds[card.id] {
+                let start = CGPoint(x: rect.minX + 90, y: rect.minY + 22)
+                if let dragHandle = canvas.hitTest(canvasView.worldToView(start)) {
+                    dragHandle.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: canvasView, window: window))
+                    var samples: [Double] = []
+                    var end = start
+                    for step in 1...14 {
+                        end = CGPoint(x: start.x + CGFloat(step) * 2, y: start.y + CGFloat(step))
+                        let began = ProcessInfo.processInfo.systemUptime
+                        dragHandle.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: canvasView, window: window))
+                        canvas.displayIfNeeded()
+                        samples.append((ProcessInfo.processInfo.systemUptime - began) * 1_000)
+                        try? await Task.sleep(for: .milliseconds(17))
+                    }
+                    dragHandle.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: canvasView, window: window))
+                    metrics["native_drag_handling_average_ms"] = samples.reduce(0, +) / Double(samples.count)
+                    metrics["native_drag_handling_max_ms"] = samples.max() ?? 0
+                    checks["fifteen_card_native_drag"] = abs((store.currentBoard?.cards.first?.position.x ?? 0) - rect.minX - 28) < 1
+                }
+            }
+            await settle()
+            checks["fifteen_card_native_routes"] = canvas.routedLines.count == store.currentBoard?.connections.count
+            checks["fifteen_card_ports_still_fixed"] = store.currentBoard.map { endpointsMatch(canvas: canvas, board: $0) } ?? false
+            canvasView.setZoom(0.6)
+            canvasView.focus(center: MapPoint(x: 900, y: 550))
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-fifteen.png"))
+            try await checkFreeConnections(store: store, canvasView: canvasView, window: window,
+                                           reportURL: reportURL, checks: &checks)
+            try await checkMinimalCards(store: store, canvasView: canvasView, window: window,
+                                        imageID: imageID, reportURL: reportURL, checks: &checks)
+            try await checkEditingResizeAndVideo(store: store, canvasView: canvasView, window: window,
+                                                 reportURL: reportURL, checks: &checks)
+            await store.flush()
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let result: [String: Any] = ["success": success, "checks": checks, "messages": messages, "metrics": metrics]
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        }
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
+    private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
+
+    private static func endpointsMatch(canvas: ClueCanvasDocumentView, board: ClueBoard) -> Bool {
+        board.connections.filter { $0.type == .anchored && $0.hasBoundPorts }.allSatisfy { connection in
+            guard let aPort = connection.aPort, let bPort = connection.bPort,
+                  let start = canvas.portPoint(for: connection.a, port: aPort),
+                  let end = canvas.portPoint(for: connection.b, port: bPort),
+                  let points = canvas.routedLines[connection.id] else { return false }
+            return points.first == start && points.last == end
+        }
+    }
+
+    private static func checkFreeConnections(store: AppStore, canvasView: ClueCanvasScrollView,
+        window: NSWindow, reportURL: URL, checks: inout [String: Bool]) async throws {
+        store.createBoard(name: "Free connections")
+        guard let source = store.createCard(blocks: [ContentBlock(kind: .text, text: "Free connections follow the card edge.")], header: "Card A"),
+              let target = store.createCard(blocks: [ContentBlock(kind: .text, text: "Clear paths stay straight; obstacles get curved detours.")], header: "Card B"),
+              let obstacle = store.createCard(blocks: [ContentBlock(kind: .text, text: "Connections should curve around this card.")], header: "Middle card") else {
+            throw SmokeError("Could not create isolated free connection board")
+        }
+        for (id, position) in [(source, MapPoint(x: -470, y: -80)), (target, MapPoint(x: 330, y: -80)),
+                               (obstacle, MapPoint(x: -30, y: -80))] {
+            store.moveCard(id, to: position, final: true)
+        }
+        store.newConnectionType = .free
+        store.selectCard(source)
+        await settle()
+        canvasView.setZoom(0.85); canvasView.focus(center: MapPoint(x: 100, y: 70))
+        await settle()
+        let canvas = canvasView.canvas
+        guard let start = canvas.portPoint(for: source, port: .right), let rect = canvas.cardBounds[target] else {
+            throw SmokeError("Missing free gesture geometry")
+        }
+        let end = CGPoint(x: rect.midX, y: rect.midY)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: canvasView, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: canvasView, window: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: canvasView, window: window))
+        await settle()
+        guard let edge = store.currentBoard?.connections.first, let path = canvas.connectionPath(for: edge.id) else {
+            throw SmokeError("Native free body drop did not create a rendered path")
+        }
+        checks["free_native_body_drop"] = edge.type == .free && edge.aPort == nil && edge.bPort == nil
+        checks["free_curved_obstacle_detour"] = path.segments.contains { if case .cubic = $0 { return true }; return false }
+        checks["free_detour_curvature_spans_entire_connection"] = path.segments.count == 1
+            && path.segments.contains { segment in
+                if case .cubic(let from, _, _, let to) = segment { return from == path.points.first && to == path.points.last }
+                return false
+            }
+        let samples = path.sampledPoints(stepsPerCurve: 100)
+        checks["free_visible_geometry_avoids_cards"] = samples.allSatisfy { point in
+            !canvas.cardBounds.values.contains { $0.insetBy(dx: 0.001, dy: 0.001).contains(point) }
+        }
+        store.clearSelection(); await settle()
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-free-detour.png"))
+        var edited = edge
+        edited.appearance = ConnectionAppearance(width: 4, color: ConnectionColor(red: 0.2, green: 0.42, blue: 0.82),
+                                                opacity: 0.55, pattern: .longDashed)
+        checks["connection_appearance_save"] = store.saveConnection(edited)
+        store.undo()
+        checks["connection_editor_one_undo"] = store.currentBoard?.connections.first == edge
+        store.redo(); await settle()
+        checks["appearance_keeps_routing_geometry"] = canvas.connectionPath(for: edge.id) == path
+        checks["connection_appearance_redo"] = store.currentBoard?.connections.first == edited
+        await store.flush()
+        let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+        checks["connection_appearance_persists"] = reopened?.boards.flatMap(\.connections).contains(edited) == true
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-line-appearance.png"))
+        let wideWidth = canvasView.bounds.width
+        if let hitPoint = samples.first(where: { point in
+            !canvas.cardBounds.values.contains { $0.insetBy(dx: -15, dy: -15).contains(point) }
+        }) {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: hitPoint, viewport: canvasView, window: window, clickCount: 2))
+            await settle()
+            checks["connection_inspector_opens_without_sheet"] = store.isConnectionInspectorVisible && store.selectedConnectionID == edge.id && window.attachedSheet == nil
+            checks["inspector_reserves_canvas_space"] = canvasView.bounds.width < wideWidth - 300
+            if let root = window.contentView {
+                checks["native_connection_color_picker"] = containsColorWell(in: root)
+                try screenshot(to: reportURL.appendingPathComponent("clue-map-inspector-initial.png"))
+                let sliders = nativeViews(NSSlider.self, in: root)
+                let controlInfo = sliders.map { ["min": $0.minValue, "max": $0.maxValue, "value": $0.doubleValue] }
+                try JSONSerialization.data(withJSONObject: controlInfo).write(to: reportURL.appendingPathComponent("native-sliders.json"))
+                guard let widthSlider = sliders.first,
+                      let action = widthSlider.action else { throw SmokeError("No native inspector width control") }
+                let fraction = ConnectionWidthSelection.fraction(for: 6)
+                widthSlider.doubleValue = widthSlider.maxValue <= 1 ? widthSlider.minValue + fraction * (widthSlider.maxValue - widthSlider.minValue) : 6
+                NSApp.sendAction(action, to: widthSlider.target, from: widthSlider)
+                checks["inspector_width_changes_immediately"] = abs((store.currentConnection?.appearance.width ?? 0) - 6) < 0.01
+                await settle()
+                widthSlider.doubleValue = ConnectionWidthSelection.fraction(for: 2) + 0.008
+                NSApp.sendAction(action, to: widthSlider.target, from: widthSlider)
+                checks["native_width_snaps_to_recommendation"] = store.currentConnection?.appearance.width == 2
+                _ = store.updateConnection(edge.id, field: .width) { $0.appearance.width = 2.37 }
+                checks["precise_width_is_not_snapped"] = store.currentConnection?.appearance.width == 2.37
+                checks["free_shape_uses_automatic_routing"] = !nativeViews(NSSegmentedControl.self, in: root).contains { $0.label(forSegment: 0) == "Straight" }
+                _ = store.updateConnection(edge.id) { $0.style = .curve }
+                store.moveCard(obstacle, to: MapPoint(x: -30, y: 600), final: true)
+                await settle()
+                checks["free_curve_stays_straight_without_obstacle"] = canvas.connectionPath(for: edge.id)?.segments.count == 1
+                    && canvas.connectionPath(for: edge.id)?.segments.contains { if case .line = $0 { return true }; return false } == true
+                try screenshot(to: reportURL.appendingPathComponent("clue-map-free-curve.png"))
+                store.moveCard(obstacle, to: MapPoint(x: -30, y: -80), final: true)
+                await settle()
+                let markerGeometry = canvas.connectionPath(for: edge.id)
+                _ = store.updateConnection(edge.id) { $0.appearance.startMarker = .dot; $0.appearance.endMarker = .arrow }
+                await settle()
+                checks["endpoint_markers_keep_geometry"] = canvas.connectionPath(for: edge.id) == markerGeometry
+                checks["endpoint_marker_choices_saved_live"] = store.currentConnection?.appearance.startMarker == .dot && store.currentConnection?.appearance.endMarker == .arrow
+                try screenshot(to: reportURL.appendingPathComponent("clue-map-markers.png"))
+                let typeControl = try requireControl(root, segments: 2)
+                typeControl.selectedSegment = 1
+                if let action = typeControl.action { NSApp.sendAction(action, to: typeControl.target, from: typeControl) }
+                checks["inspector_type_changes_immediately"] = store.currentConnection?.type == .anchored
+                await settle()
+                let reset = findButton(in: root, identifier: "clue-map-reset-route")
+                checks["anchored_reset_is_permanently_visible_and_wide"] = reset != nil && (reset?.bounds.width ?? 0) >= 250
+                checks["anchored_reset_precedes_type_and_side_controls"] = reset.map {
+                    $0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: nil).y
+                        > typeControl.convert(CGPoint(x: typeControl.bounds.midX, y: typeControl.bounds.midY), to: nil).y
+                } ?? false
+                let ports = nativeViews(NSSegmentedControl.self, in: root).filter { $0.segmentCount == 4 }
+                guard ports.count >= 2 else { throw SmokeError("No editable native endpoint controls") }
+                ports[0].selectedSegment = 2
+                if let action = ports[0].action { NSApp.sendAction(action, to: ports[0].target, from: ports[0]) }
+                ports[1].selectedSegment = 0
+                if let action = ports[1].action { NSApp.sendAction(action, to: ports[1].target, from: ports[1]) }
+                checks["existing_anchors_can_change_live"] = store.currentConnection?.aPort == .bottom && store.currentConnection?.bPort == .top
+                await settle()
+                let points = canvas.connectionPath(for: edge.id)?.points
+                checks["edited_anchors_match_rendered_endpoints"] = points?.first == canvas.portPoint(for: source, port: .bottom)
+                    && points?.last == canvas.portPoint(for: target, port: .top)
+                if let shape = nativeViews(NSSegmentedControl.self, in: root).first(where: { $0.segmentCount == 3 }) {
+                    shape.selectedSegment = 2
+                    if let action = shape.action { NSApp.sendAction(action, to: shape.target, from: shape) }
+                }
+                await settle()
+                guard let beforeRoute = store.currentConnection, let route = canvas.connectionPath(for: edge.id)?.points,
+                      let handle = canvas.polylineHandles(for: edge.id).filter({ abs(route[$0.index].y - route[$0.index + 1].y) < 0.001 }).max(by: { $0.point.y < $1.point.y }) else {
+                    throw SmokeError("No native polyline drag handle")
+                }
+                store.undoManager.removeAllActions()
+                let laneEnd = CGPoint(x: handle.point.x, y: handle.point.y + 60)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, at: handle.point, viewport: canvasView, window: window))
+                canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: laneEnd, viewport: canvasView, window: window))
+                checks["polyline_drag_updates_live"] = store.currentConnection?.waypoints.isEmpty == false
+                canvas.mouseUp(with: try mouse(.leftMouseUp, at: laneEnd, viewport: canvasView, window: window))
+                await settle()
+                let manual = store.currentConnection
+                checks["manual_route_preserves_ports"] = manual?.aPort == beforeRoute.aPort && manual?.bPort == beforeRoute.bPort
+                checks["manual_lane_reaches_drag_position"] = canvas.connectionPath(for: edge.id)?.points.contains { $0.y >= laneEnd.y - 1 } == true
+                if let drawn = canvas.connectionPath(for: edge.id)?.sampledPoints(stepsPerCurve: 100) {
+                    checks["manual_route_avoids_containers"] = drawn.allSatisfy { point in !canvas.cardBounds.values.contains { $0.insetBy(dx: 0.001, dy: 0.001).contains(point) } }
+                }
+                store.undo()
+                checks["manual_route_one_undo"] = store.currentConnection == beforeRoute && !store.undoManager.canUndo
+                store.redo()
+                checks["manual_route_redo"] = store.currentConnection == manual
+                await settle()
+                await store.flush()
+                let persisted = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+                checks["manual_route_and_markers_persist"] = persisted?.boards.flatMap(\.connections).first { $0.id == edge.id } == manual
+                canvasView.setZoom(0.65); canvasView.focus(center: MapPoint(x: 100, y: 70))
+                await settle()
+                try screenshot(to: reportURL.appendingPathComponent("clue-map-connection-inspector.png"))
+                reset?.performClick(nil)
+                await settle()
+                checks["anchored_reset_restores_automatic_route_and_keeps_sides"] = store.currentConnection?.waypoints.isEmpty == true
+                    && store.currentConnection?.aPort == beforeRoute.aPort && store.currentConnection?.bPort == beforeRoute.bPort
+                let currentType = try requireControl(root, segments: 2)
+                currentType.selectedSegment = 0
+                if let action = currentType.action { NSApp.sendAction(action, to: currentType.target, from: currentType) }
+                checks["free_restores_without_pending_state"] = store.currentConnection?.type == .free
+                await settle()
+                guard let close = findButton(in: root, identifier: "clue-map-inspector-close") else { throw SmokeError("No inspector close button") }
+                close.performClick(nil)
+                await settle()
+                checks["inspector_collapses_completely"] = !store.isConnectionInspectorVisible && abs(canvasView.bounds.width - wideWidth) < 1
+                checks["inspector_close_preserves_selection"] = store.selectedConnectionID == edge.id
+                guard let collapse = findButton(in: root, identifier: "clue-map-sidebar-toggle") else { throw SmokeError("No native sidebar toggle") }
+                let center = canvasView.visibleWorldCenter
+                collapse.performClick(nil)
+                await settle()
+                checks["sidebar_collapses_to_rail"] = store.isSidebarCollapsed && canvasView.bounds.width > wideWidth + 145
+                checks["rail_toggle_remains_visible"] = findButton(in: root, identifier: "clue-map-sidebar-toggle") != nil
+                checks["panel_resize_keeps_camera_center"] = hypot(canvasView.visibleWorldCenter.x - center.x, canvasView.visibleWorldCenter.y - center.y) < 0.1
+                try screenshot(to: reportURL.appendingPathComponent("clue-map-icon-rail.png"))
+                findButton(in: root, identifier: "clue-map-sidebar-toggle")?.performClick(nil)
+                await settle()
+                checks["sidebar_expands_again"] = !store.isSidebarCollapsed && abs(canvasView.bounds.width - wideWidth) < 1
+            }
+        } else { checks["connection_inspector_opens_without_sheet"] = false }
+        checks["english_window_title"] = window.title == "Clue Map"
+        store.editConnection(edge.id); await settle()
+        guard let initialHandle = canvas.freeHandles(for: edge.id).first,
+              let initialShape = canvas.connectionPath(for: edge.id) else { throw SmokeError("No Free preview test path") }
+        let liveDestination = CGPoint(x: initialHandle.point.x, y: initialHandle.point.y - 24)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: initialHandle.point, viewport: canvasView, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: liveDestination, viewport: canvasView, window: window))
+        let liveShape = canvas.connectionPath(for: edge.id)
+        checks["free_line_moves_before_mouse_release"] = liveShape != nil && liveShape != initialShape
+        checks["free_live_preview_attaches_to_control"] = liveShape?.sampledPoints(stepsPerCurve: 100).contains {
+            hypot($0.x - liveDestination.x, $0.y - liveDestination.y) < 0.01
+        } == true
+        checks["free_live_preview_avoids_card_shells"] = liveShape?.sampledPoints(stepsPerCurve: 100).allSatisfy {
+            point in !canvas.cardBounds.values.contains { $0.insetBy(dx: 0.001, dy: 0.001).contains(point) }
+        } == true
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-free-live-drag.png"))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: liveDestination, viewport: canvasView, window: window))
+        checks["free_mouse_release_keeps_validated_preview"] = canvas.connectionPath(for: edge.id) == liveShape
+        await settle()
+        store.resetConnectionRoute(edge.id); await settle()
+        guard let freeHandle = canvas.freeHandles(for: edge.id).first, let obstacleBounds = canvas.cardBounds[obstacle] else {
+            throw SmokeError("No Free route control point")
+        }
+        let destination = CGPoint(x: obstacleBounds.midX, y: obstacleBounds.maxY + 38)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: freeHandle.point, viewport: canvasView, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: destination, viewport: canvasView, window: window))
+        checks["free_control_drag_updates_live"] = store.currentConnection?.freeWaypoints.isEmpty == false
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: destination, viewport: canvasView, window: window))
+        await settle()
+        checks["free_user_control_position_is_honored"] = canvas.connectionPath(for: edge.id)?.sampledPoints(stepsPerCurve: 100).contains {
+            hypot($0.x - destination.x, $0.y - destination.y) < 0.01
+        } == true
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-free-manual.png"))
+        store.closeConnectionInspector()
+    }
+
+    private static func checkMinimalCards(store: AppStore, canvasView: ClueCanvasScrollView,
+        window: NSWindow, imageID: String?, reportURL: URL, checks: inout [String: Bool]) async throws {
+        guard let imageID else { throw SmokeError("No image for compact card verification") }
+        store.createBoard(name: "Optional card sections")
+        canvasView.setZoom(1); canvasView.focus(center: MapPoint(x: 0, y: 60))
+        await settle()
+        store.importImages([try store.assets.url(for: imageID)], at: MapPoint(x: 0, y: 60))
+        await settle()
+        guard let imageCard = store.currentBoard?.cards.first,
+              let imageBounds = canvasView.canvas.cardBounds[imageCard.id] else {
+            throw SmokeError("Standalone image card was not rendered")
+        }
+        let canvas = canvasView.canvas
+        checks["image_import_has_no_title_or_details"] = imageCard.header.isEmpty && imageCard.details.isEmpty
+            && imageCard.content.count == 1 && imageCard.content[0].kind == .image && imageCard.content[0].text.isEmpty
+        checks["image_card_has_no_details_control_or_panel"] = findButton(in: canvas, identifier: "clue-map-disclosure-" + imageCard.id.uuidString) == nil
+            && canvas.detailsBounds[imageCard.id] == nil
+        checks["image_card_compact_height"] = imageBounds.height <= MapTheme.imageHeight + 14
+        let menu = canvas.contextMenu(cardID: imageCard.id)
+        checks["empty_details_have_no_context_action"] = !menu.items.contains { $0.title == "Expand / collapse details" }
+        guard let edit = menu.items.first(where: { $0.title == "Edit card…" }), let editAction = edit.action else {
+            throw SmokeError("Image card has no native edit action")
+        }
+        NSApp.sendAction(editAction, to: edit.target, from: edit)
+        await settle()
+        checks["titleless_image_card_can_open_editor"] = store.editor?.id == imageCard.id && cardEditorWindow(excluding: window) != nil
+        store.editor = nil
+        await settle()
+        let start = CGPoint(x: imageBounds.minX + 60, y: imageBounds.minY + 5)
+        let end = CGPoint(x: start.x + 40, y: start.y + 25)
+        guard let handle = canvas.hitTest(canvasView.worldToView(start)) else { throw SmokeError("No titleless card drag target") }
+        checks["titleless_top_edge_has_drag_target"] = NSStringFromClass(type(of: handle)).contains("CardDragHandleView")
+        let imageCenter = canvasView.worldToView(CGPoint(x: imageBounds.midX, y: imageBounds.midY))
+        checks["image_center_is_not_blocked_by_drag_target"] = canvas.hitTest(imageCenter).map { !NSStringFromClass(type(of: $0)).contains("CardDragHandleView") } ?? false
+        handle.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: canvasView, window: window))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: canvasView, window: window))
+        handle.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: canvasView, window: window))
+        checks["titleless_card_native_drag"] = store.currentBoard?.cards.first?.position == MapPoint(x: imageCard.position.x + 40, y: imageCard.position.y + 25)
+        store.undo(); await settle()
+        store.clearSelection(); await settle()
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-image-only.png"))
+
+        var edited = imageCard
+        edited.header = "Image with context"
+        edited.details = [ContentBlock(kind: .text, text: "Supporting notes added after importing the image.")]
+        store.saveCard(edited); await settle()
+        checks["added_title_and_details_update_layout"] = (canvas.cardBounds[imageCard.id]?.height ?? 0) > imageBounds.height + 75
+            && findButton(in: canvas, identifier: "clue-map-disclosure-" + imageCard.id.uuidString) != nil
+        checks["new_details_start_collapsed"] = canvas.detailsBounds[imageCard.id] == nil
+        findButton(in: canvas, identifier: "clue-map-disclosure-" + imageCard.id.uuidString)?.performClick(nil)
+        await settle()
+        checks["added_details_expand_natively"] = canvas.detailsBounds[imageCard.id] != nil
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-image-with-sections.png"))
+
+        edited.header = ""; edited.details = []
+        store.saveCard(edited); await settle()
+        checks["removed_sections_disappear_and_shrink"] = canvas.cardBounds[imageCard.id]?.height == imageBounds.height
+            && canvas.detailsBounds[imageCard.id] == nil
+            && findButton(in: canvas, identifier: "clue-map-disclosure-" + imageCard.id.uuidString) == nil
+        guard let titleOnly = store.createCard(at: MapPoint(x: -300, y: 250), header: "Title only"),
+              let empty = store.createCard(at: MapPoint(x: 150, y: 250)) else { throw SmokeError("Could not create optional section cards") }
+        await settle()
+        checks["title_only_has_no_content_placeholder_space"] = (canvas.cardBounds[titleOnly]?.height ?? 0) <= 47
+        checks["empty_card_uses_minimal_shell"] = canvas.cardBounds[empty]?.height == ClueCardGeometry.minimumShellHeight
+        store.clearSelection(); await settle()
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-optional-sections.png"))
+        await store.flush()
+        let reloaded = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+        checks["optional_sections_persist"] = reloaded == store.workspace
+        if let root = window.contentView {
+            checks["toolbar_has_no_connection_type_menu"] = !nativeViews(NSButton.self, in: root).contains {
+                $0.toolTip == "Type for new connections" || $0.title == "Free" || $0.title == "Anchored"
+            }
+        }
+    }
+
+    private static func checkEditingResizeAndVideo(store: AppStore, canvasView: ClueCanvasScrollView,
+        window: NSWindow, reportURL: URL, checks: inout [String: Bool]) async throws {
+        store.createBoard(name: "Resize and video")
+        canvasView.setZoom(1); canvasView.focus(center: MapPoint())
+        guard let id = store.createCard(header: "Click to edit") else { throw SmokeError("No editable card") }
+        store.clearSelection(); await settle()
+        let canvas = canvasView.canvas
+        guard let shell = canvas.cardBounds[id], let handle = canvas.resizeHandles(for: id).first(where: { $0.axis == .both }) else {
+            throw SmokeError("No native card resize handle")
+        }
+        store.undoManager.removeAllActions()
+        let resizeEnd = CGPoint(x: handle.point.x + 100, y: handle.point.y + 120)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: handle.point, viewport: canvasView, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: resizeEnd, viewport: canvasView, window: window))
+        checks["card_resize_updates_live"] = store.currentBoard?.cards.first?.width == Double(shell.width + 100)
+            && store.currentBoard?.cards.first?.height == Double(shell.height + 120)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: resizeEnd, viewport: canvasView, window: window))
+        await settle()
+        checks["card_resize_matches_native_shell"] = canvas.cardBounds[id]?.size == CGSize(width: shell.width + 100, height: shell.height + 120)
+        store.undo()
+        checks["card_resize_one_undo_restores_natural_height"] = store.currentBoard?.cards.first?.height == nil && !store.undoManager.canUndo
+        await settle()
+        guard let bounds = canvas.cardBounds[id] else { throw SmokeError("No card after undo") }
+        let click = CGPoint(x: bounds.minX + 90, y: bounds.minY + 22)
+        guard let clickTarget = canvas.hitTest(canvasView.worldToView(click)) else { throw SmokeError("No card click target") }
+        clickTarget.mouseDown(with: try mouse(.leftMouseDown, at: click, viewport: canvasView, window: window))
+        clickTarget.mouseUp(with: try mouse(.leftMouseUp, at: click, viewport: canvasView, window: window))
+        await settle()
+        checks["single_card_click_opens_popover"] = store.editor?.id == id && window.attachedSheet == nil && cardEditorWindow(excluding: window) != nil
+        guard let editor = cardEditorWindow(excluding: window), let content = editor.contentView,
+              let title = nativeViews(NSTextField.self, in: content).first(where: { $0.placeholderString == "Title (optional)" }) else {
+            throw SmokeError("No native title editor")
+        }
+        title.stringValue = "Saved by outside click"
+        title.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: title))
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-editor-popover.png"), window: editor)
+        let outside = canvasView.viewToWorld(CGPoint(x: 24, y: 24))
+        NSApp.postEvent(try mouse(.leftMouseDown, at: outside, viewport: canvasView, window: window), atStart: false)
+        NSApp.postEvent(try mouse(.leftMouseUp, at: outside, viewport: canvasView, window: window), atStart: false)
+        await settle()
+        checks["outside_click_closes_and_saves_card"] = store.editor == nil && store.currentBoard?.cards.first?.header == "Saved by outside click"
+        try JSONSerialization.data(withJSONObject: ["closed": store.editor == nil,
+            "savedTitle": store.currentBoard?.cards.first?.header ?? ""], options: [.prettyPrinted])
+            .write(to: reportURL.appendingPathComponent("outside-click-state.json"))
+        if store.editor != nil { store.editor = nil; await settle() }
+
+        store.editCard(id); await settle()
+        guard let cancelEditor = cardEditorWindow(excluding: window), let cancelContent = cancelEditor.contentView,
+              let cancelTitle = nativeViews(NSTextField.self, in: cancelContent).first(where: { $0.placeholderString == "Title (optional)" }) else {
+            throw SmokeError("No reopened card editor")
+        }
+        checks["native_media_picker_action_available"] = pressAccessibleButton(in: cancelContent, label: "Insert an image here")
+        await settle()
+        if let picker = NSApp.windows.compactMap({ $0 as? NSOpenPanel }).first(where: { $0.isVisible }) {
+            checks["media_picker_keeps_editor_alive"] = store.editor?.id == id && cancelEditor.isVisible
+            picker.cancel(nil)
+            await settle()
+            checks["cancelled_media_picker_preserves_editor"] = store.editor?.id == id && cancelEditor.isVisible
+        } else { checks["media_picker_keeps_editor_alive"] = false }
+        cancelTitle.stringValue = "Discard this title"
+        cancelTitle.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: cancelTitle))
+        checks["native_cancel_button_available"] = pressAccessibleButton(in: cancelContent, label: "Cancel")
+        await settle()
+        checks["explicit_cancel_discards_changes"] = store.editor == nil && store.currentBoard?.cards.first?.header == "Saved by outside click"
+        if store.editor != nil { store.editor = nil; await settle() }
+
+        let videoURL = reportURL.appendingPathComponent("fixture-video.mp4")
+        try await makeVideoFixture(at: videoURL)
+        store.importMedia([videoURL], at: MapPoint(x: 40, y: 130))
+        await settle()
+        guard let videoCard = store.currentBoard?.cards.first(where: { $0.content.first?.kind == .video }),
+              let assetID = videoCard.content.first?.assetID else { throw SmokeError("Video import did not create a card") }
+        checks["video_import_is_managed_untitled_content"] = videoCard.header.isEmpty && videoCard.details.isEmpty
+            && (try? store.assets.url(for: assetID)) != videoURL
+        store.resizeCard(videoCard.id, width: 480, height: 270, final: true)
+        await settle()
+        guard let playerView = nativeViews(AVPlayerView.self, in: canvas).first, let player = playerView.player else {
+            throw SmokeError("Video card has no native player")
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 4
+        while player.currentItem?.status != .readyToPlay && ProcessInfo.processInfo.systemUptime < deadline {
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        checks["video_native_player_prepares_without_autoplay"] = player.currentItem?.status == .readyToPlay && player.rate == 0
+        player.play(); try? await Task.sleep(for: .milliseconds(180))
+        checks["video_native_playback_works"] = player.rate > 0
+        player.pause()
+        checks["video_resized_shell_matches_dimensions"] = canvas.cardBounds[videoCard.id]?.size == CGSize(width: 480, height: 270)
+        try screenshot(to: reportURL.appendingPathComponent("clue-map-video.png"))
+        await store.flush()
+        let reloaded = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+        checks["video_and_size_persist"] = reloaded == store.workspace
+    }
+
+    private static func runEditorChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let root = window.contentView, let canvas = findCanvas(in: root) else { throw SmokeError("No native editor test window") }
+            try await checkEditingResizeAndVideo(store: store, canvasView: canvas, window: window, reportURL: reportURL, checks: &checks)
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
+    static func makeVideoFixture(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 160, AVVideoHeightKey: 96])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input,
+            sourcePixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 160, kCVPixelBufferHeightKey as String: 96])
+        writer.add(input)
+        guard writer.startWriting() else { throw SmokeError("Could not create video fixture") }
+        writer.startSession(atSourceTime: .zero)
+        var pixel: CVPixelBuffer?
+        guard CVPixelBufferCreate(nil, 160, 96, kCVPixelFormatType_32BGRA,
+            [kCVPixelBufferCGImageCompatibilityKey as String: true, kCVPixelBufferCGBitmapContextCompatibilityKey as String: true] as CFDictionary,
+            &pixel) == kCVReturnSuccess, let pixel else { throw SmokeError("No video pixels") }
+        CVPixelBufferLockBaseAddress(pixel, [])
+        if let context = CGContext(data: CVPixelBufferGetBaseAddress(pixel), width: 160, height: 96,
+            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(pixel), space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) {
+            context.setFillColor(CGColor(red: 0.18, green: 0.45, blue: 0.68, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 160, height: 96))
+            context.setFillColor(CGColor(red: 0.82, green: 0.9, blue: 0.96, alpha: 1))
+            context.fill(CGRect(x: 40, y: 30, width: 80, height: 36))
+        }
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        for time in [0, 15, 30] {
+            let deadline = ProcessInfo.processInfo.systemUptime + 4
+            while !input.isReadyForMoreMediaData && ProcessInfo.processInfo.systemUptime < deadline {
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+            guard input.isReadyForMoreMediaData, adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(time), timescale: 30)) else {
+                throw SmokeError("Could not encode video fixture")
+            }
+        }
+        writer.endSession(atSourceTime: CMTime(value: 60, timescale: 30))
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw SmokeError("Video fixture did not finish") }
+    }
+
+    private static func cardEditorWindow(excluding main: NSWindow) -> NSWindow? {
+        NSApp.windows.first { $0.isVisible && $0 !== main && $0.contentView != nil
+            && $0.frame.width >= 600 && $0.frame.width <= 760 && $0.frame.height >= 300 }
+    }
+
+    private static func pressAccessibleButton(in view: NSView, label: String) -> Bool {
+        if let button = nativeViews(NSButton.self, in: view).first(where: { $0.title == label || $0.accessibilityLabel() == label || $0.toolTip == label }) {
+            button.performClick(nil); return true
+        }
+        let labelSelector = NSSelectorFromString("accessibilityLabel")
+        let childrenSelector = NSSelectorFromString("accessibilityChildren")
+        let pressSelector = NSSelectorFromString("accessibilityPerformPress")
+        func visit(_ object: NSObject, depth: Int) -> Bool {
+            guard depth < 24 else { return false }
+            if object.responds(to: labelSelector),
+               object.perform(labelSelector)?.takeUnretainedValue() as? String == label,
+               object.responds(to: pressSelector) {
+                _ = object.perform(pressSelector); return true
+            }
+            if object.responds(to: childrenSelector), let children = object.perform(childrenSelector)?.takeUnretainedValue() as? [NSObject] {
+                for child in children { if visit(child, depth: depth + 1) { return true } }
+            }
+            return false
+        }
+        return visit(view, depth: 0)
+    }
+
+    private static func nativeViews<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        var result = (view as? T).map { [$0] } ?? []
+        for child in view.subviews { result.append(contentsOf: nativeViews(type, in: child)) }
+        return result
+    }
+
+    private static func requireControl(_ root: NSView, segments: Int) throws -> NSSegmentedControl {
+        guard let control = nativeViews(NSSegmentedControl.self, in: root).first(where: { $0.segmentCount == segments }) else {
+            throw SmokeError("Missing native segmented inspector control")
+        }
+        return control
+    }
+
+    private static func containsColorWell(in view: NSView) -> Bool {
+        view is NSColorWell || view.subviews.contains { containsColorWell(in: $0) }
+    }
+
+    private static func findCanvas(in view: NSView) -> ClueCanvasScrollView? {
+        if let canvas = view as? ClueCanvasScrollView { return canvas }
+        for child in view.subviews { if let canvas = findCanvas(in: child) { return canvas } }
+        return nil
+    }
+
+    private static func findButton(in view: NSView, identifier: String) -> NSButton? {
+        if let button = view as? NSButton, button.identifier?.rawValue == identifier { return button }
+        for child in view.subviews { if let found = findButton(in: child, identifier: identifier) { return found } }
+        return nil
+    }
+
+    private static func containsPopup(in view: NSView) -> Bool {
+        view is NSPopUpButton || view.subviews.contains(where: containsPopup)
+    }
+
+    private static func mouse(_ type: NSEvent.EventType, at point: CGPoint, viewport: ClueCanvasScrollView, window: NSWindow, clickCount: Int = 1) throws -> NSEvent {
+        guard let event = NSEvent.mouseEvent(with: type, location: viewport.canvas.convert(viewport.worldToView(point), to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: clickCount, pressure: type == .leftMouseUp ? 0 : 1) else {
+            throw SmokeError("Unable to synthesize native mouse event")
+        }
+        return event
+    }
+
+    private static func screenshot(to url: URL, window requestedWindow: NSWindow? = nil) throws {
+        guard let window = requestedWindow ?? NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }), let view = window.contentView else {
+            throw SmokeError("No rendered app window")
+        }
+        view.layoutSubtreeIfNeeded()
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw SmokeError("Unable to capture app view") }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        // NSHostingView captures can contain transparent titlebar/material regions.
+        // Composite onto the real window background for a faithful standalone PNG.
+        guard let opaque = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: bitmap.pixelsWide, pixelsHigh: bitmap.pixelsHigh,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: opaque) else { throw SmokeError("Unable to compose capture") }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        (window.backgroundColor.alphaComponent > 0.99 ? window.backgroundColor : NSColor.windowBackgroundColor).setFill()
+        NSRect(x: 0, y: 0, width: opaque.pixelsWide, height: opaque.pixelsHigh).fill()
+        if let cg = bitmap.cgImage { context.cgContext.draw(cg, in: CGRect(x: 0, y: 0, width: opaque.pixelsWide, height: opaque.pixelsHigh)) }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = opaque.representation(using: .png, properties: [:]) else { throw SmokeError("No PNG representation") }
+        try data.write(to: url)
+    }
+
+    private struct SmokeError: LocalizedError { let message: String; init(_ message: String) { self.message = message }; var errorDescription: String? { message } }
+}
