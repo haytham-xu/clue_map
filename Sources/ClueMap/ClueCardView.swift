@@ -36,6 +36,17 @@ struct ClueCardView: View {
     private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
     private var fixedShellHeight: CGFloat? { ClueCardGeometry.fixedShellHeight(card).map { $0 * scale } }
     private var contentPadding: CGFloat { (mediaOnly ? MapTheme.imageCardPadding : MapTheme.cardPadding) * scale }
+    /// Extra manual height belongs to the Content area, leaving the disclosure
+    /// at the shell's bottom rather than blank space after it. Full text may
+    /// still grow beyond this minimum.
+    private var minimumContentHeight: CGFloat {
+        guard let height = card.height else { return 0 }
+        let header: CGFloat = hasHeader ? MapTheme.cardHeaderHeight : 0
+        let details: CGFloat = hasDetails ? 34 : 0
+        let separators: CGFloat = (hasHeader && !contentBlocks.isEmpty ? 0.7 : 0)
+            + (hasDetails && (hasHeader || !contentBlocks.isEmpty) ? 0.7 : 0)
+        return max(0, max(ClueCardGeometry.minimumHeight(card), CGFloat(height)) - header - details - separators) * scale
+    }
     private var manualContentHeight: CGFloat? {
         fixedShellHeight.map { height in
             let header = hasHeader ? MapTheme.cardHeaderHeight * scale : 0
@@ -72,6 +83,9 @@ struct ClueCardView: View {
             if !contentBlocks.isEmpty {
                 if hasHeader { divider }
                 contentBody
+                    .frame(minHeight: minimumContentHeight, alignment: .top)
+            } else if hasDetails, card.height != nil {
+                Color.clear.frame(height: minimumContentHeight)
             }
             if hasDetails {
                 if hasHeader || !contentBlocks.isEmpty { divider }

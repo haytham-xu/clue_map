@@ -201,52 +201,76 @@ struct MainView: View {
 
     private func toolbar(_ board: ClueBoard) -> some View {
         GeometryReader { proxy in
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
-                        "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.frames.count) \(board.frames.count == 1 ? "frame" : "frames") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
-                    .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-            if store.mode == .whiteboard {
-                Button { commitBoardRename(); store.toggleReferencesInspector() } label: { Label("References", systemImage: "text.book.closed") }
-                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: proxy.size.width > 760))
-                    .buttonStyle(.borderless).help("References").accessibilityLabel("References")
-                    .accessibilityIdentifier("clue-map-references-toggle")
-                Button { commitBoardRename(); _ = store.createFrame() } label: { Label("Frame", systemImage: "rectangle.dashed") }
-                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: proxy.size.width > 760))
-                    .buttonStyle(.borderless).help("New Frame").accessibilityLabel("New Frame")
-                    .accessibilityIdentifier("clue-map-new-frame")
-                Menu {
-                    ForEach(FrameShape.allCases, id: \.self) { shape in
-                        Button(shape.displayName) { commitBoardRename(); _ = store.createFrame(shape: shape) }
-                    }
-                } label: { Image(systemName: "chevron.down").font(.system(size: 9)).frame(width: 14, height: 22) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Add a shape or text")
-                    .accessibilityLabel("Add shape").accessibilityIdentifier("clue-map-shape-menu")
-                PanelIconButton(symbol: "sidebar.right", label: store.currentFrame != nil
-                                ? (store.isFrameInspectorVisible ? "Hide frame inspector" : "Show frame inspector")
-                                : (store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector"),
-                            identifier: "clue-map-inspector-toggle", enabled: store.currentConnection != nil || store.currentFrame != nil) {
-                if store.isFrameInspectorVisible { store.closeFrameInspector() }
-                else if let id = store.selectedFrameID { store.editFrame(id) }
-                else if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
-                else if let id = store.selectedConnectionID { store.editConnection(id) }
-                }.frame(width: 26, height: 26)
-            }
-            Button { store.paste(at: store.visibleCenter) } label: { Image(systemName: "doc.on.clipboard") }
-                .buttonStyle(.borderless).help(store.mode == .notes ? "Paste as a new note" : "Paste text, a link or an image")
-                .accessibilityLabel(store.mode == .notes ? "Paste as a new note" : "Paste")
-            if store.mode == .whiteboard {
-                Button { chooseImages() } label: { Image(systemName: "photo.badge.plus") }
-                    .buttonStyle(.borderless).help("Add images or videos").accessibilityLabel("Add media")
-            }
-            Button { store.createAndEditCard() } label: { Label(store.mode == .notes ? "New Note" : "New Card", systemImage: "plus").font(.system(size: 12, weight: .medium)) }
-                .buttonStyle(.borderedProminent).tint(MapTheme.accent)
-                .help(store.mode == .notes ? "New Note · ⌘N" : "New Card · ⌘N").fixedSize()
-                .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
-        }.padding(.horizontal, 16).frame(height: 76)
+            let compact = proxy.size.width < 680
+            let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 36 : 76) : 0
+            let sideWidth = max(0, min(320, (proxy.size.width - 32 - centerWidth - 24) / 2))
+            HStack(spacing: 12) {
+                toolbarTitle(board).frame(width: sideWidth, alignment: .leading)
+                Group {
+                    if store.mode == .whiteboard {
+                        FrameToolbarMenu(compact: compact) { shape in
+                            commitBoardRename(); _ = store.createFrame(shape: shape)
+                        }.frame(width: centerWidth, height: 30)
+                    } else { Spacer(minLength: 0) }
+                }.frame(maxWidth: .infinity)
+                toolbarActions.frame(width: sideWidth, alignment: .trailing)
+            }.padding(.horizontal, 16).frame(height: 76)
         }.frame(height: 76)
+    }
+
+    private func toolbarTitle(_ board: ClueBoard) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name)
+                .font(.system(size: 19, weight: .semibold)).lineLimit(1)
+                .accessibilityIdentifier("clue-map-board-title")
+            Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
+                "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.frames.count) \(board.frames.count == 1 ? "shape" : "shapes") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
+                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+        }
+    }
+
+    private var toolbarActions: some View {
+        GeometryReader { proxy in
+            let compact = proxy.size.width < 300
+            HStack(spacing: 10) {
+                Menu {
+                    Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
+                    Button(store.mode == .notes ? "Paste as a new note" : "Paste as a new card") { store.paste(at: store.visibleCenter) }
+                    if store.mode == .whiteboard { Button("Add images or videos") { chooseImages() } }
+                } label: {
+                    Label(store.mode == .notes ? "New Note" : "New Card", systemImage: "plus")
+                        .font(.system(size: 12, weight: .medium))
+                } primaryAction: { store.createAndEditCard() }
+                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: !compact))
+                    .buttonStyle(.borderedProminent).tint(MapTheme.accent).fixedSize()
+                    .help(store.mode == .notes ? "New Note · ⌘N" : "New Card · ⌘N")
+                    .accessibilityLabel(store.mode == .notes ? "New Note" : "New Card")
+                    .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
+                if store.mode == .whiteboard {
+                    Button { commitBoardRename(); store.toggleReferencesInspector() } label: {
+                        Label("References", systemImage: "text.book.closed")
+                    }.labelStyle(CanvasToolbarLabelStyle(showsTitle: !compact))
+                        .buttonStyle(.borderless).fixedSize().help("References").accessibilityLabel("References")
+                        .accessibilityIdentifier("clue-map-references-toggle")
+                    PanelIconButton(symbol: "sidebar.right", label: rightInspectorVisible ? "Hide inspector" : "Show inspector",
+                                    identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
+                        toggleRightInspector()
+                    }.frame(width: 26, height: 26)
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+        }.frame(height: 30)
+    }
+
+    private var rightInspectorVisible: Bool {
+        store.isReferencesInspectorVisible || store.isFrameInspectorVisible || store.isConnectionInspectorVisible
+    }
+    private func toggleRightInspector() {
+        if store.isReferencesInspectorVisible { store.closeReferencesInspector() }
+        else if store.isFrameInspectorVisible { store.closeFrameInspector() }
+        else if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
+        else if let id = store.selectedFrameID { store.editFrame(id) }
+        else if let id = store.selectedConnectionID { store.editConnection(id) }
+        else { store.toggleReferencesInspector() }
     }
 
     private func canvas(_ board: ClueBoard) -> some View {
@@ -276,7 +300,8 @@ struct MainView: View {
                     selectElements: store.selectElements, moveElements: { store.moveElements($0, final: $1) },
                     createLinkedCard: { store.createLinkedCard(from: $0, at: $1) },
                     createLinkedCardSized: { store.createLinkedCard(from: $0, at: $1, size: $2) },
-                    groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer),
+                    groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer,
+                    updateTextFrame: { store.saveFrameText($0, text: $1, in: board.id) }),
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },

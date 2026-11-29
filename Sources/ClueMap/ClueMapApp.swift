@@ -111,6 +111,7 @@ final class ClueMapDelegate: NSObject, NSApplicationDelegate {
         guard let store, store.isReady else { return .terminateNow }
         guard !preparingToTerminate else { return .terminateCancel }
         preparingToTerminate = true
+        CanvasInlineTextEditor.commitAll()
         store.prepareForTermination()
         // A picker counts as an in-flight import until its completion runs.
         // Close owned sheets so the regular event loop can release that count.

@@ -115,7 +115,7 @@ struct SelectionAndNoteFeatureTests {
         }
     }
 
-    @Test func ghostCreationUsesRenderedSizeAndCreatesOneBlankUnmarkedChildWithEdge() async throws {
+    @Test func ghostCreationUsesNaturalSectionsAndOpensAnUnmarkedChildEditorWithEdge() async throws {
         let parent = ClueCard(header: "Parent", content: [ContentBlock(kind: .text, text: "Keep parent text")],
             details: [ContentBlock(kind: .text, text: "Keep parent details")], width: 160, height: 60, references: "Parent source", isNote: true)
         try await fixture(cards: [parent]) { context in
@@ -126,13 +126,16 @@ struct SelectionAndNoteFeatureTests {
             let child = try #require(store.currentBoard?.cards.first { $0.id != parent.id })
             let edge = try #require(store.currentBoard?.connections.first)
             #expect(card(store, parent.id) == parent)
-            #expect(child.header.isEmpty && child.content.isEmpty && child.details.isEmpty && child.references.isEmpty)
-            #expect(child.width == 420 && child.height == 250 && child.position == position)
-            #expect(!child.isNote && !child.automaticallySizesWidth)
+            #expect(child.header.isEmpty && child.content.count == 1 && child.content.first?.kind == .text && child.content.first?.text.isEmpty == true)
+            #expect(child.details.count == 1 && child.details.first?.kind == .text && child.details.first?.text.isEmpty == true && child.references.isEmpty)
+            #expect(child.width == ClueCard.defaultWidth && child.height == nil && child.position == position)
+            #expect(!child.isNote && child.automaticallySizesWidth)
+            #expect(store.editor?.id == child.id && store.editor?.headerPlaceholder == parent.header)
             #expect(edge.a == parent.id && edge.b == child.id && edge.type == .free)
             #expect(NotesProjection.entries(workspace: store.workspace).map(\.reference.cardID) == [parent.id])
             store.undoManager.undo()
             #expect(store.currentBoard?.cards == [parent] && store.currentBoard?.connections.isEmpty == true)
+            #expect(store.editor == nil)
             #expect(!store.undoManager.canUndo)
             store.undoManager.redo()
             #expect(card(store, child.id) == child && store.currentBoard?.connections == [edge])

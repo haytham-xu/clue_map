@@ -192,7 +192,7 @@ final class CardDraftSession: ObservableObject {
     }
 
     func completeImport(_ blocks: [ContentBlock], error: String? = nil,
-                        isDetails: Bool, anchor: ContentInsertionAnchor) {
+                        isDetails: Bool, anchor: ContentInsertionAnchor, replacingBlockID: UUID? = nil) {
         guard importsInFlight > 0 else { return }
         importsInFlight -= 1
         guard disposition != .cancelled && disposition != .finished else { return }
@@ -201,8 +201,20 @@ final class CardDraftSession: ObservableObject {
             folderErrorMessage = nil
             if disposition == .saveRequested { reportError(error) }
         }
-        if isDetails { anchor.insert(blocks, into: &draft.details) }
-        else { anchor.insert(blocks, into: &draft.content) }
+        var items = isDetails ? draft.details : draft.content
+        if let replacingBlockID, let first = blocks.first,
+           first.kind == .image || first.kind == .video,
+           let index = items.firstIndex(where: { $0.id == replacingBlockID && $0.kind == first.kind && $0.assetID == nil
+               && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.url.isEmpty }) {
+            var populated = first; populated.id = replacingBlockID
+            items[index] = populated
+            ContentInsertionAnchor.after(replacingBlockID, in: items).insert(Array(blocks.dropFirst()), into: &items)
+        } else if replacingBlockID == nil {
+            anchor.insert(blocks, into: &items)
+        }
+        // A removed, repurposed or already-filled template slot must not
+        // create a new row when its pending replacement arrives.
+        if isDetails { draft.details = items } else { draft.content = items }
         finishIfReady()
     }
 

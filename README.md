@@ -12,7 +12,7 @@ Switch between the centered, side-by-side **Canvas** and **Notes** buttons below
 - Cards display only populated title, content and details sections. Content and details support ordered text, Markdown, links, images and videos. Markdown renders headings, emphasis, links, lists, quotes, fenced code and separators; Text preserves literal content.
 - Adding media creates a compact card without a title or details. Clicking opens a split editor by default, with structured editing on the left and a live card preview on the right. Settings offers single click, double click or right click. Dragging never opens the editor. Clicking outside saves and closes. Only Cancel discards changes, including a staged Folder choice. Pending imports finish before saving a closing editor.
 - Images do not open on click and have no filename/caption row. Links show their display name only. Video plays inline with native controls; local MP4/MOV and other native-supported codecs are accepted, without autoplay.
-- Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and automatic-width policy; Undo reverses one resize gesture. Single media scales to fit. Text and Markdown Content remain complete, with height growing as needed and no internal Content scrollbar. Headers keep a stable minimum height.
+- Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and automatic-width policy; Undo reverses one resize gesture. Single media scales to fit. Text and Markdown Content remain complete, with height growing as needed and no internal Content scrollbar. Headers keep a stable minimum height, and extra manual height stays before the Details row so it remains at the bottom.
 - The editor's left Layout rail edits Width, Height, X and Y. Clearing Height returns to natural height. New cards automatically grow wider for longer Content, up to a readable column width. Dragging or entering Width keeps that manual width; tiny positive widths remain supported. Notes still previews the complete document at a readable size. Only explicitly edited geometry fields are saved.
 - Drag headers, or the top edge of an untitled card, to arrange clues. Pan and zoom in an unbounded canvas.
 - Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
@@ -20,13 +20,13 @@ Switch between the centered, side-by-side **Canvas** and **Notes** buttons below
 
 Drag a rectangle over empty canvas space to select multiple elements; drag any selected member to move them together. Shift adds or removes selection. Right click offers **Group** and **Ungroup**. Grouped elements move together and each movement is one Undo action.
 
-Hover a card to reveal its four connection dots and a connected ghost card to its right. Click the ghost to create a blank card with the parent's displayed dimensions and a Free connection; Undo removes both together. In right-click editing mode, hold Option while right-clicking for card actions.
+Hover a card to reveal its four connection dots and a compact connected ghost. Clicking opens a new card editor with natural dimensions. Existing Content and Details sections each start with one empty block matching the parent's first block type. The parent title is a gray hint that disappears on first Title focus and is never saved as the child title. No parent text, URLs or media are copied. Empty media blocks provide Choose controls that fill their existing slot. Undo removes the created card and Free connection together. In right-click editing mode, hold Option while right-clicking for card actions.
 
 ## References and frames
 
 Every card has a permanent **References** text area after Details in its editor. It is separate from visible content and is omitted from both canvas cards and Notes previews. **References** in the Canvas toolbar opens a collapsible right inspector with the board's own references followed by every card's references; both levels can be edited there. Card references follow the card when it moves to another Folder.
 
-**Frame** creates a hollow rectangle; the adjacent shape menu also offers rounded rectangles, ellipses, diamonds and standalone text. The inspector edits shape, size, position, center text, fill, border width, pattern, colors and opacity live. Hollow interiors pass clicks through; filled shapes cover elements according to their layer. Right click offers Bring to Front, Send to Back, Bring Forward and Send Backward. Selection never silently changes a layer. Frames can connect to cards and other frames; Free endpoints touch visible ellipse/diamond outlines and Anchored ports remain user chosen. Frames belong to their board and do not appear as Notes.
+The centered **Frame** icon menu offers rectangles, rounded rectangles, ellipses, diamonds and standalone text with shape icons. The board name stays on the left; New Card, References and the right-pane toggle stay on the right. New Card's menu keeps paste and media capture available. The inspector edits shape, size, position, center text, fill, border width, pattern, colors and opacity live. Hollow interiors pass clicks through; filled shapes cover elements according to their layer. Right click offers Bring to Front, Send to Back, Bring Forward and Send Backward. Selection never silently changes a layer. Frames can connect to cards and other frames; Free endpoints touch visible ellipse/diamond outlines and Anchored ports remain user chosen. Standalone Text follows the same single/double/right-click setting and edits directly on the canvas. Clicking outside or Command-Return saves; Escape cancels, with local text Undo. Frames belong to their board and do not appear as Notes.
 
 ## Notes
 
@@ -78,7 +78,7 @@ Lines can cross. Normal non-overlapping layouts avoid card shell interiors. Deta
 Requires macOS 14+ and Swift 6 with a macOS SDK.
 
     swift build
-    swift test
+    swift test --no-parallel
     scripts/build-app.sh
     open "dist/Clue Map.app"
 

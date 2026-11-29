@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-templates") {
+            await runTemplateChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-interactions") {
             await runInteractionChecks(store: store, reportURL: reportURL)
             return
@@ -279,6 +283,104 @@ enum AppSmokeTest {
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
 
+    private static func runTemplateChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.contentView != nil }, "No template window")
+            let root = try require(window.contentView, "No template root")
+            window.setContentSize(NSSize(width: 1360, height: 880)); window.makeKeyAndOrderFront(nil)
+            store.createBoard(name: "Toolbar and text"); await settle()
+            let viewport = try require(findCanvas(in: root), "No template canvas")
+            let canvas = viewport.canvas
+            let menuButton = try require(findButton(in: root, identifier: "clue-map-shape-menu"), "No Frame menu")
+            let menu = try require(menuButton.menu, "No Frame choices")
+            checks["template_frame_menu_contains_shape_icons"] = menu.items.count == FrameShape.allCases.count && menu.items.allSatisfy { $0.image != nil }
+            let menuRect = menuButton.convert(menuButton.bounds, to: root)
+            let canvasRect = viewport.convert(viewport.bounds, to: root)
+            checks["template_frame_menu_is_centered"] = abs(menuRect.midX - canvasRect.midX) < 1
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-centered-toolbar.png"), window: window)
+            menu.performActionForItem(at: 0); await settle()
+            checks["template_frame_menu_creates_selected_shape"] = store.currentFrame?.shape == .rectangle && store.isFrameInspectorVisible
+            findButton(in: root, identifier: "clue-map-inspector-toggle")?.performClick(nil); await settle()
+            checks["template_right_toggle_closes_current_frame_inspector"] = !store.isFrameInspectorVisible
+            checks["template_reference_action_opens_inspector"] = pressAccessibleButton(in: root, label: "References")
+            await settle()
+            findButton(in: root, identifier: "clue-map-inspector-toggle")?.performClick(nil); await settle()
+            checks["template_right_toggle_closes_references"] = !store.isReferencesInspectorVisible
+            let annotationID = try require(store.createFrame(at: MapPoint(x: 0, y: -180), shape: .text), "No standalone text")
+            store.updateFrame(annotationID) { $0.text = "Click to edit this annotation" }
+            viewport.setZoom(1); viewport.focus(center: MapPoint()); await settle()
+            checks["template_text_selection_does_not_open_properties"] = !store.isFrameInspectorVisible
+            let textBounds = try require(canvas.frameBounds[annotationID], "No annotation bounds")
+            let textPoint = CGPoint(x: textBounds.midX, y: textBounds.midY)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: textPoint, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: textPoint, viewport: viewport, window: window)); await settle()
+            let text = try require(nativeViews(NSTextView.self, in: canvas).first { $0.accessibilityIdentifier() == "clue-map-text-frame-editor-" + annotationID.uuidString }, "No direct Text editor")
+            checks["template_single_click_opens_direct_text_editor"] = canvas.editingTextFrameID == annotationID && text.isEditable
+            window.makeFirstResponder(text); text.selectAll(nil); text.insertText("Edited directly on the canvas", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-inline-text-edit.png"), window: window)
+            let outside = CGPoint(x: -460, y: 250)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: outside, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: outside, viewport: viewport, window: window)); await settle()
+            checks["template_outside_click_commits_inline_text"] = store.currentBoard?.frames.first { $0.id == annotationID }?.text == "Edited directly on the canvas"
+                && canvas.editingTextFrameID == nil
+            let textBoardID = try require(store.currentBoard?.id, "No annotation Board")
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: textPoint, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: textPoint, viewport: viewport, window: window)); await settle()
+            let navigationText = try require(canvas.textFrameEditor?.textView, "No annotation editor before navigation")
+            navigationText.insertText("Saved before Board navigation", replacementRange: NSRange(location: NSNotFound, length: 0))
+            store.createBoard(name: "Linked card templates"); await settle()
+            checks["template_board_navigation_saves_focused_text_to_owner"] = canvas.editingTextFrameID == nil
+                && store.workspace.boards.first { $0.id == textBoardID }?.frames.first { $0.id == annotationID }?.text == "Saved before Board navigation"
+            let parentID = try require(store.createCard(blocks: [ContentBlock(kind: .markdown, text: "# Source content")], header: "Source title"), "No source card")
+            var parent = try require(store.currentBoard?.cards.first, "No source content")
+            parent.details = [ContentBlock(kind: .text, text: "Source details")]; store.saveCard(parent)
+            store.resizeCard(parentID, width: 520, height: 450, final: true); await settle()
+            let shell = try require(canvas.cardBounds[parentID], "No source shell")
+            viewport.focus(center: MapPoint(x: shell.midX + 160, y: shell.midY)); await settle()
+            let disclosure = try require(findButton(in: canvas, identifier: "clue-map-disclosure-" + parentID.uuidString), "No source Details row")
+            let disclosureRect = disclosure.convert(disclosure.bounds, to: canvas)
+            let shellBottom = viewport.worldToView(CGPoint(x: shell.midX, y: shell.maxY)).y
+            checks["template_manual_card_details_stays_at_bottom"] = abs(disclosureRect.maxY - shellBottom) < 1
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: shell.midX, y: shell.minY + 20), viewport: viewport, window: window))
+            let ghost = try require(canvas.linkedCardGhostRect(for: parentID), "No compact ghost")
+            checks["template_ghost_does_not_copy_tall_parent"] = ghost.height == ClueCardGeometry.minimumShellHeight && ghost.width == ClueCard.defaultWidth && ghost.height < shell.height
+            let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: ghostPoint, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, viewport: viewport, window: window)); await settle()
+            let child = try require(store.currentBoard?.cards.first { $0.id != parentID }, "No template child")
+            let panel = try require(cardEditorWindow(excluding: window), "No automatic child editor")
+            let form = try require(panel.contentView, "No child form")
+            checks["template_child_has_only_one_corresponding_block_per_section"] = child.content.count == 1 && child.content[0].kind == .markdown
+                && child.details.count == 1 && child.details[0].kind == .text && child.content[0].text.isEmpty && child.details[0].text.isEmpty
+            checks["template_child_keeps_natural_dimensions"] = child.height == nil && child.width == ClueCard.defaultWidth && child.automaticallySizesWidth
+            let title = try require(nativeViews(NSTextField.self, in: form).first { ($0.placeholderString ?? $0.placeholderAttributedString?.string) == "Source title" }, "No inherited gray title hint")
+            checks["template_parent_title_is_only_a_gray_prompt"] = title.stringValue.isEmpty && child.header.isEmpty
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-linked-template-editor.png"), window: panel)
+            panel.makeFirstResponder(title); await settle()
+            checks["template_title_hint_disappears_on_first_focus"] = (title.placeholderString ?? title.placeholderAttributedString?.string ?? "").isEmpty && title.stringValue.isEmpty
+            let titleEditor = try require(title.currentEditor() as? NSTextView, "No title field editor")
+            titleEditor.insertText("My own title", replacementRange: NSRange(location: NSNotFound, length: 0))
+            findButton(in: form, identifier: "clue-map-editor-done")?.performClick(nil); await settle()
+            checks["template_saved_title_never_copies_parent_title"] = store.currentBoard?.cards.first { $0.id == child.id }?.header == "My own title"
+                && store.currentBoard?.cards.first { $0.id == parentID }?.header == "Source title"
+            window.setContentSize(NSSize(width: 960, height: 660)); store.toggleReferencesInspector(); await settle()
+            let compactFrame = try require(findButton(in: root, identifier: "clue-map-shape-menu"), "No compact Frame control")
+            let compactCanvas = viewport.convert(viewport.bounds, to: root)
+            checks["template_compact_toolbar_retains_centered_icon_menu"] = abs(compactFrame.convert(compactFrame.bounds, to: root).midX - compactCanvas.midX) < 1
+                && compactFrame.title.isEmpty && abs(root.bounds.width - 960) < 1
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-template-compact.png"), window: window)
+            await store.flush()
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
     private static func runInteractionChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
         var messages: [String] = []
@@ -305,7 +407,7 @@ enum AppSmokeTest {
             checks["interaction_hover_reveals_unselected_card_ports"] = canvas.hoveredCardID == first && store.selectedElementIDs.isEmpty
                 && ConnectionPort.allCases.allSatisfy { canvas.portPoint(for: first, port: $0) != nil }
             let ghost = try require(canvas.linkedCardGhostRect(for: first), "No linked ghost")
-            checks["interaction_ghost_matches_rendered_parent"] = ghost.size == canvas.cardBounds[first]?.size
+            checks["interaction_ghost_previews_a_compact_new_card"] = ghost.size == CGSize(width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight)
             try screenshot(to: reportURL.appendingPathComponent("clue-map-hover-ghost.png"), window: window)
             let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
             canvas.mouseMoved(with: try mouse(.mouseMoved, at: ghostPoint, viewport: viewport, window: window))
@@ -313,7 +415,8 @@ enum AppSmokeTest {
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, viewport: viewport, window: window)); await settle()
             let child = try require(store.currentBoard?.cards.first { ![first, second, third].contains($0.id) }, "Ghost did not create a card")
             checks["interaction_ghost_creates_blank_unmarked_linked_card"] = child.header.isEmpty && child.content.isEmpty && !child.isNote
-                && child.width == ghost.width && child.height == ghost.height && store.currentBoard?.connections.contains { $0.connects(first, child.id) } == true
+                && child.width == ClueCard.defaultWidth && child.height == nil && store.currentBoard?.connections.contains { $0.connects(first, child.id) } == true
+            checks["interaction_ghost_opens_card_editor"] = store.editor?.id == child.id && cardEditorWindow(excluding: window) != nil
             store.undo(); await settle()
             checks["interaction_linked_card_has_one_undo"] = store.currentBoard?.cards.count == 3 && store.currentBoard?.connections.isEmpty == true
             store.clearSelection()
@@ -583,7 +686,7 @@ enum AppSmokeTest {
             let editor = try require(cardEditorWindow(excluding: window), "No split panel editor")
             let editorRoot = try require(editor.contentView, "No panel content")
             checks["whiteboard_editor_is_wide_split"] = editorRoot.bounds.width >= 1000
-            let title = try require(nativeViews(NSTextField.self, in: editorRoot).first { $0.placeholderString == "Title (optional)" }, "No panel title field")
+            let title = try require(nativeViews(NSTextField.self, in: editorRoot).first { ($0.placeholderString ?? $0.placeholderAttributedString?.string) == "Title (optional)" }, "No panel title field")
             let previewBefore = try previewPixels(editorRoot)
             title.stringValue = "Live preview title"
             title.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: title))
@@ -1273,7 +1376,7 @@ enum AppSmokeTest {
         await settle()
         checks["double_card_click_opens_editor"] = store.editor?.id == id && window.attachedSheet == nil && cardEditorWindow(excluding: window) != nil
         guard let editor = cardEditorWindow(excluding: window), let content = editor.contentView,
-              let title = nativeViews(NSTextField.self, in: content).first(where: { $0.placeholderString == "Title (optional)" }) else {
+              let title = nativeViews(NSTextField.self, in: content).first(where: { ($0.placeholderString ?? $0.placeholderAttributedString?.string) == "Title (optional)" }) else {
             throw SmokeError("No native title editor")
         }
         title.stringValue = "Saved by outside click"
@@ -1291,7 +1394,7 @@ enum AppSmokeTest {
 
         store.editCard(id); await settle()
         guard let cancelEditor = cardEditorWindow(excluding: window), let cancelContent = cancelEditor.contentView,
-              let cancelTitle = nativeViews(NSTextField.self, in: cancelContent).first(where: { $0.placeholderString == "Title (optional)" }) else {
+              let cancelTitle = nativeViews(NSTextField.self, in: cancelContent).first(where: { ($0.placeholderString ?? $0.placeholderAttributedString?.string) == "Title (optional)" }) else {
             throw SmokeError("No reopened card editor")
         }
         checks["native_media_picker_action_available"] = pressAccessibleButton(in: cancelContent, label: "Insert an image here")

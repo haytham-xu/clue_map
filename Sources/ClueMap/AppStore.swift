@@ -7,6 +7,7 @@ struct EditorRequest: Identifiable {
     let id: UUID
     let boardID: UUID
     let card: ClueCard
+    var headerPlaceholder: String? = nil
     var reference: NoteID { NoteID(boardID: boardID, cardID: id) }
 }
 
@@ -208,6 +209,7 @@ final class AppStore: ObservableObject {
 
     func createBoard(name: String = "New Board") {
         guard !loadFailed, !isClosing else { return }
+        CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         checkpointNoteNavigation()
         if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
@@ -225,6 +227,7 @@ final class AppStore: ObservableObject {
 
     func selectBoard(_ id: UUID) {
         guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
+        CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         checkpointNoteNavigation()
         if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
@@ -271,6 +274,7 @@ final class AppStore: ObservableObject {
     }
 
     func createAndEditCard(at point: MapPoint? = nil) {
+        CanvasInlineTextEditor.commitAll()
         if mode == .notes { _ = createNote(); return }
         if let id = createCard(at: point) { editCard(id) }
     }
@@ -429,13 +433,19 @@ final class AppStore: ObservableObject {
 
     func createLinkedCard(from parentID: UUID, at point: MapPoint, size: CGSize? = nil) {
         guard !isClosing, let parent = currentBoard?.cards.first(where: { $0.id == parentID }) else { return }
-        let card = ClueCard(header: "", position: point, width: size.map { Double($0.width) } ?? Double(ClueCardGeometry.displayWidth(for: parent)),
-                            height: size.map { Double($0.height) } ?? parent.height, isNote: false, automaticallySizesWidth: false)
+        let content = parent.content.first.map { [ContentBlock(kind: $0.kind)] } ?? []
+        let details = parent.details.first.map { [ContentBlock(kind: $0.kind)] } ?? []
+        let card = ClueCard(header: "", content: content, details: details, position: point)
         mutateBoard(action: "Add linked card") { board in
             board.cards.append(card)
             board.connections.append(Connection(a: parentID, b: card.id, type: .free))
         }
         selectCard(card.id)
+        let placeholder = parent.header.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let boardID = currentBoard?.id {
+            editor = EditorRequest(id: card.id, boardID: boardID, card: card,
+                                   headerPlaceholder: placeholder.isEmpty ? nil : parent.header)
+        }
     }
 
     func editCard(_ id: UUID) {
@@ -475,6 +485,7 @@ final class AppStore: ObservableObject {
         guard isReady, !loadFailed, !isClosing else { return }
         canvasFocusNote = nil
         guard workspace.mode != mode else { return }
+        CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         endFrameEdit(); finishReferencesEditing()
         isReferencesInspectorVisible = false; isFrameInspectorVisible = false; selectedFrameID = nil
@@ -1323,9 +1334,20 @@ final class AppStore: ObservableObject {
         endConnectionEdit(); endFrameEdit(); finishReferencesEditing()
         selectedFrameID = id; selectedCardID = nil; selectedConnectionID = nil
         selectedElementIDs = id.map { currentBoard?.expandedSelection([$0]) ?? [$0] } ?? []
-        isConnectionInspectorVisible = false; isReferencesInspectorVisible = false; isFrameInspectorVisible = id != nil
+        isConnectionInspectorVisible = false; isReferencesInspectorVisible = false
+        isFrameInspectorVisible = id != nil && currentFrame?.shape != .text
     }
-    func editFrame(_ id: UUID) { guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }; selectFrame(id) }
+    func editFrame(_ id: UUID) {
+        guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }
+        selectFrame(id); isFrameInspectorVisible = true
+    }
+    func saveFrameText(_ id: UUID, text: String, in boardID: UUID) {
+        guard !isClosing, workspace.boards.first(where: { $0.id == boardID })?.frames.contains(where: { $0.id == id && $0.shape == .text }) == true else { return }
+        endFrameEdit()
+        mutateBoard(id: boardID, action: "Edit text") { board in
+            if let index = board.frames.firstIndex(where: { $0.id == id }) { board.frames[index].text = text }
+        }
+    }
     func closeFrameInspector() { endFrameEdit(); isFrameInspectorVisible = false }
     func beginFrameEdit(_ id: UUID) {
         guard frameEditOrigin?.frame.id != id, let board = currentBoard, let frame = board.frames.first(where: { $0.id == id }) else { return }
@@ -1436,7 +1458,10 @@ final class AppStore: ObservableObject {
         let cardIDs = Set(restored.cards.map(\.id))
         let endpointIDs = cardIDs.union(restored.frames.map(\.id))
         for removed in current.cards where !cardIDs.contains(removed.id) {
-            retiredNoteReferences.insert(NoteID(boardID: current.id, cardID: removed.id))
+            let reference = NoteID(boardID: current.id, cardID: removed.id)
+            retiredNoteReferences.insert(reference)
+            CardDraftSession.cancel(cardID: removed.id, namespace: noteNamespace(for: reference))
+            if editor?.reference == reference { editor = nil }
         }
         restored.connections.removeAll { !endpointIDs.contains($0.a) || !endpointIDs.contains($0.b) }
         let arrivalIDs = Set(arrivals.map(\.id))

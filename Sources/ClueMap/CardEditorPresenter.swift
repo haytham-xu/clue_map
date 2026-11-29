@@ -142,7 +142,8 @@ private struct PresentedCardEditor: View {
             namespace: store.noteNamespace(for: request.reference), folders: store.workspace.boards,
             location: request.reference,
             folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) },
-            editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) })
+            editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) },
+            headerPlaceholder: request.headerPlaceholder)
             .frame(width: size.width, height: size.height)
     }
 }

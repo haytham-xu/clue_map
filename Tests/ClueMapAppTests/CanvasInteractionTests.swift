@@ -56,7 +56,7 @@ import Testing
         #expect(menu.items.contains { $0.title == "Bring to Front" } && menu.items.contains { $0.title == "Send Backward" })
     }
 
-    @Test func hoverRevealsPortsAndGhostClickCarriesRenderedParentSize() async throws {
+    @Test func hoverRevealsPortsAndGhostClickCarriesCompactPreviewSize() async throws {
         let card = ClueCard(header: "Parent", position: MapPoint(x: -260, y: -60), width: 220, height: 120, automaticallySizesWidth: false)
         let surface = surface(); let window = window(surface); defer { window.close() }
         var creation: (UUID, MapPoint, CGSize)?
@@ -69,7 +69,7 @@ import Testing
         canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -150, y: -30), surface: surface, window: window))
         #expect(canvas.hoveredCardID == card.id && canvas.selectedElementIDs.isEmpty)
         let ghost = try #require(canvas.linkedCardGhostRect(for: card.id))
-        #expect(ghost.size == canvas.cardBounds[card.id]?.size)
+        #expect(ghost.size == CGSize(width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight))
         // Traversing the bridge retains the original ghost without selection.
         canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -10, y: 0), surface: surface, window: window))
         #expect(canvas.hoveredCardID == card.id)

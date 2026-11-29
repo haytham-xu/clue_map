@@ -9,6 +9,8 @@ struct CardEditor: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: CardDraftSession
     @FocusState private var focusedBlockID: UUID?
+    @FocusState private var titleFocused: Bool
+    @State private var headerHintDismissed = false
     @State private var notesDetailsExpanded = false
     @State private var checkpointTask: Task<Void, Never>?
     let assets: AssetRepository
@@ -21,6 +23,7 @@ struct CardEditor: View {
     private let endEditing: (() -> Void)?
     private let folders: [ClueBoard]
     private let initialLocation: NoteID?
+    private let headerPlaceholder: String?
     private var isNotes: Bool { presentation == .notes }
     private var ownsSession: Bool { initialLocation == nil || session.location == initialLocation }
 
@@ -31,7 +34,8 @@ struct CardEditor: View {
          synchronizationRevision: Int = 0, endEditing: (() -> Void)? = nil,
          folders: [ClueBoard] = [], location: NoteID? = nil,
          folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil,
-         editorSave: ((NoteID, ClueCard, UUID, Bool, Set<CardGeometryField>) -> NoteID?)? = nil) {
+         editorSave: ((NoteID, ClueCard, UUID, Bool, Set<CardGeometryField>) -> NoteID?)? = nil,
+         headerPlaceholder: String? = nil) {
         _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card,
             namespace: namespace ?? assets.directoryURL.absoluteString,
             reportError: reportError, checkpoint: checkpoint, location: location, folderSave: folderSave, editorSave: editorSave, save: save))
@@ -45,6 +49,7 @@ struct CardEditor: View {
         self.endEditing = endEditing
         self.folders = folders
         initialLocation = location
+        self.headerPlaceholder = headerPlaceholder
     }
 
     var body: some View {
@@ -136,7 +141,12 @@ struct CardEditor: View {
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Title").font(.system(size: 12, weight: .semibold))
-                            TextField("Title (optional)", text: $session.draft.header).textFieldStyle(.roundedBorder)
+                            TextField("Title (optional)", text: $session.draft.header,
+                                      prompt: Text(titlePrompt).foregroundStyle(.secondary))
+                                .textFieldStyle(.roundedBorder).focused($titleFocused)
+                                .onChange(of: titleFocused) { _, focused in
+                                    if focused { headerHintDismissed = true }
+                                }
                                 .accessibilityIdentifier("clue-map-editor-title")
                             Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
@@ -158,6 +168,12 @@ struct CardEditor: View {
             }
         }
         .accessibilityIdentifier("clue-map-editor-form")
+    }
+
+    private var titlePrompt: String {
+        let hint = headerPlaceholder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !hint.isEmpty else { return "Title (optional)" }
+        return headerHintDismissed ? "" : hint
     }
 
     private var referencesSection: some View {
@@ -255,7 +271,9 @@ struct CardEditor: View {
                 EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, presentation: presentation, focusedBlockID: $focusedBlockID,
                     moveUp: { move(blockID, in: items, offset: -1) },
                     moveDown: { move(blockID, in: items, offset: 1) },
-                    remove: { items.wrappedValue.removeAll { $0.id == blockID } })
+                    remove: { items.wrappedValue.removeAll { $0.id == blockID } },
+                    chooseMedia: { video in chooseMedia(video: video, isDetails: isDetails,
+                        at: .after(blockID, in: items.wrappedValue), replacingBlockID: blockID) })
                 insertionBar(items: items, isDetails: isDetails,
                              anchor: .after(blockID, in: items.wrappedValue), atStart: false)
             }
@@ -290,7 +308,7 @@ struct CardEditor: View {
         items.wrappedValue.swapAt(index, destination)
     }
 
-    private func chooseMedia(video: Bool, isDetails: Bool, at anchor: ContentInsertionAnchor) {
+    private func chooseMedia(video: Bool, isDetails: Bool, at anchor: ContentInsertionAnchor, replacingBlockID: UUID? = nil) {
         let repository = assets
         let draftSession = session
         guard draftSession.beginImport() else { return }
@@ -312,7 +330,7 @@ struct CardEditor: View {
                         for url in urls { blocks.append(try await repository.importMedia(at: url)) }
                         return blocks
                     }.value
-                    draftSession.completeImport(blocks, isDetails: isDetails, anchor: anchor)
+                    draftSession.completeImport(blocks, isDetails: isDetails, anchor: anchor, replacingBlockID: replacingBlockID)
                 } catch { draftSession.completeImport([], error: error.localizedDescription, isDetails: isDetails, anchor: anchor) }
             }
         }
@@ -347,6 +365,7 @@ private struct EditorBlockRow: View {
     let moveUp: () -> Void
     let moveDown: () -> Void
     let remove: () -> Void
+    let chooseMedia: (Bool) -> Void
     @State private var hovering = false
     private var isNotes: Bool { presentation == .notes }
     private var quietText: Bool { isNotes && block.kind == .text }
@@ -421,8 +440,10 @@ private struct EditorBlockRow: View {
             }
         case .image:
             if let id = block.assetID { AssetThumbnail(assetID: id, assets: assets, height: isNotes ? 260 : 160) }
+            else { Button("Choose an image") { chooseMedia(false) }.accessibilityIdentifier("clue-map-choose-image-" + block.id.uuidString) }
         case .video:
             if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: isNotes ? 240 : 180) }
+            else { Button("Choose a video") { chooseMedia(true) }.accessibilityIdentifier("clue-map-choose-video-" + block.id.uuidString) }
         }
     }
 
