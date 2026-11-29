@@ -5,7 +5,9 @@ import Foundation
 
 struct EditorRequest: Identifiable {
     let id: UUID
+    let boardID: UUID
     let card: ClueCard
+    var reference: NoteID { NoteID(boardID: boardID, cardID: id) }
 }
 
 enum ConnectionEditField: Equatable { case width, color, opacity, route }
@@ -27,6 +29,9 @@ final class AppStore: ObservableObject {
     @Published private(set) var isReady = false
     @Published private(set) var isClosing = false
     @Published private(set) var undoRevision = 0
+    @Published private(set) var selectedNote: NoteID?
+    @Published private(set) var notesShowsAll = false
+    @Published private(set) var canvasFocusNote: NoteID?
 
     let assets: AssetRepository
     let repository: WorkspaceRepository
@@ -51,6 +56,20 @@ final class AppStore: ObservableObject {
     private var connectionEditSession: ConnectionEditSession?
     private var connectionEditTask: Task<Void, Never>?
     private var connectionGestureActive = false
+    private struct NoteContent: Equatable {
+        let header: String
+        let content: [ContentBlock]
+        let details: [ContentBlock]
+        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details }
+        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details }
+    }
+    private var noteEditOrigins: [NoteID: NoteContent] = [:]
+    private var notesUndoBoardID: UUID?
+    private struct NotesImportContext {
+        let selectedNote: NoteID?
+        let selectedBoardID: UUID?
+        let showsAll: Bool
+    }
     private(set) var visibleCenter = MapPoint(x: 0, y: 0)
 
     init(directoryURL: URL, previewFetcher: any LinkPreviewFetching = LinkPreviewFetcher()) {
@@ -76,8 +95,21 @@ final class AppStore: ObservableObject {
         currentBoard?.connections.first { $0.id == selectedConnectionID }
     }
 
+    var mode: WorkspaceMode { workspace.mode }
+
+    var selectedNoteBoard: ClueBoard? {
+        guard let selectedNote else { return nil }
+        return workspace.boards.first { $0.id == selectedNote.boardID }
+    }
+
+    var selectedNoteCard: ClueCard? {
+        guard let selectedNote else { return nil }
+        return card(for: selectedNote)
+    }
+
     var undoManager: UndoManager {
-        guard let id = currentBoard?.id else { return UndoManager() }
+        let owner = mode == .notes ? notesUndoBoardID ?? selectedNote?.boardID ?? currentBoard?.id : currentBoard?.id
+        guard let id = owner else { return UndoManager() }
         if let existing = undoManagers[id] { return existing }
         let manager = UndoManager()
         manager.levelsOfUndo = 100
@@ -101,6 +133,7 @@ final class AppStore: ObservableObject {
             if !workspace.boards.contains(where: { $0.id == workspace.selectedBoardID }) {
                 workspace.selectedBoardID = workspace.boards.first?.id
             }
+            repairNoteSelection()
             isReady = true
             if saveStatus == .loading { saveStatus = .saved }
         } catch {
@@ -111,20 +144,31 @@ final class AppStore: ObservableObject {
     }
 
     func createBoard(name: String = "New Board") {
-        endConnectionEdit()
         guard !loadFailed, !isClosing else { return }
+        checkpointNoteNavigation()
+        closeFloatingEditor()
+        endConnectionEdit()
         let board = ClueBoard(name: name)
         workspace.boards.append(board)
         workspace.selectedBoardID = board.id
+        notesShowsAll = false
+        notesUndoBoardID = nil
         clearSelection()
+        repairNoteSelection()
         scheduleSave()
     }
 
     func selectBoard(_ id: UUID) {
+        guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
+        checkpointNoteNavigation()
+        closeFloatingEditor()
         endConnectionEdit()
-        guard workspace.boards.contains(where: { $0.id == id }) else { return }
         workspace.selectedBoardID = id
+        notesShowsAll = false
+        notesUndoBoardID = nil
+        canvasFocusNote = nil
         clearSelection()
+        repairNoteSelection()
         scheduleSave()
     }
 
@@ -151,6 +195,7 @@ final class AppStore: ObservableObject {
     }
 
     func createAndEditCard(at point: MapPoint? = nil) {
+        if mode == .notes { _ = createNote(); return }
         if let id = createCard(at: point) { editCard(id) }
     }
 
@@ -176,13 +221,23 @@ final class AppStore: ObservableObject {
     }
 
     func editCard(_ id: UUID) {
-        guard !isClosing, let card = currentBoard?.cards.first(where: { $0.id == id }) else { return }
-        editor = EditorRequest(id: id, card: card)
+        guard !isClosing, let board = currentBoard, let card = board.cards.first(where: { $0.id == id }) else { return }
+        if mode == .notes { selectNote(NoteID(boardID: board.id, cardID: id)); return }
+        editor = EditorRequest(id: id, boardID: board.id, card: card)
     }
 
     func saveCard(_ draft: ClueCard) {
-        guard let owner = workspace.boards.first(where: { $0.cards.contains(where: { $0.id == draft.id }) }) else { return }
-        mutateBoard(id: owner.id, action: "Edit card") { board in
+        let ownerID: UUID?
+        if let request = editor, request.id == draft.id { ownerID = request.boardID }
+        else if currentBoard?.cards.contains(where: { $0.id == draft.id }) == true { ownerID = currentBoard?.id }
+        else { ownerID = workspace.boards.first(where: { $0.cards.contains(where: { $0.id == draft.id }) })?.id }
+        guard let ownerID else { return }
+        saveCard(draft, in: ownerID)
+    }
+
+    func saveCard(_ draft: ClueCard, in boardID: UUID) {
+        guard workspace.boards.first(where: { $0.id == boardID })?.cards.contains(where: { $0.id == draft.id }) == true else { return }
+        mutateBoard(id: boardID, action: "Edit card") { board in
             guard let index = board.cards.firstIndex(where: { $0.id == draft.id }) else { return }
             var updated = draft
             updated.position = board.cards[index].position
@@ -191,7 +246,145 @@ final class AppStore: ObservableObject {
             updated.isDetailsExpanded = ClueCardGeometry.hasDetails(updated) && board.cards[index].isDetailsExpanded
             board.cards[index] = updated
         }
-        if editor?.id == draft.id { editor = nil }
+        if editor?.reference == NoteID(boardID: boardID, cardID: draft.id) { editor = nil }
+    }
+
+    func setMode(_ mode: WorkspaceMode) {
+        guard isReady, !loadFailed, !isClosing else { return }
+        canvasFocusNote = nil
+        guard workspace.mode != mode else { return }
+        checkpointNoteNavigation()
+        closeFloatingEditor()
+        endConnectionEdit()
+        selectedConnectionID = nil
+        isConnectionInspectorVisible = false
+        workspace.mode = mode
+        repairNoteSelection()
+        scheduleSave()
+    }
+
+    func showAllNotes() {
+        guard isReady, !loadFailed, !isClosing else { return }
+        checkpointNoteNavigation()
+        notesShowsAll = true
+        repairNoteSelection()
+    }
+
+    func selectNote(_ reference: NoteID?) {
+        guard !isClosing, reference.map({ card(for: $0) != nil }) ?? true else { return }
+        guard selectedNote != reference else { return }
+        checkpointNoteNavigation()
+        selectedNote = reference
+    }
+
+    @discardableResult
+    func createNote() -> NoteID? {
+        guard !isClosing, !loadFailed, let owner = noteCreationBoard else { return nil }
+        checkpointNoteNavigation()
+        return insertNote(blocks: [ContentBlock(kind: .text)], header: "", boardID: owner.id, center: owner.viewport.origin)
+    }
+
+    func saveNote(_ reference: NoteID, draft: ClueCard, final: Bool) {
+        guard !loadFailed, draft.id == reference.cardID, let current = card(for: reference) else {
+            noteEditOrigins[reference] = nil
+            return
+        }
+        if NoteContent(current) != NoteContent(draft) {
+            if noteEditOrigins[reference] == nil { noteEditOrigins[reference] = NoteContent(current) }
+            mutateBoard(id: reference.boardID, action: "Edit note", undoable: false) { board in
+                guard let index = board.cards.firstIndex(where: { $0.id == reference.cardID }) else { return }
+                NoteContent(draft).apply(to: &board.cards[index])
+            }
+            notesUndoBoardID = reference.boardID
+        }
+        if final { finishNoteEditing(reference) }
+    }
+
+    func finishNoteEditing(_ reference: NoteID) {
+        guard let original = noteEditOrigins.removeValue(forKey: reference),
+              var before = workspace.boards.first(where: { $0.id == reference.boardID }),
+              let index = before.cards.firstIndex(where: { $0.id == reference.cardID }),
+              NoteContent(before.cards[index]) != original else { return }
+        original.apply(to: &before.cards[index])
+        notesUndoBoardID = reference.boardID
+        registerUndo(before: before, action: "Edit note")
+    }
+
+    func deleteNote(_ reference: NoteID) {
+        guard !isClosing, card(for: reference) != nil else { return }
+        checkpointNoteNavigation()
+        CardDraftSession.cancel(cardID: reference.cardID, namespace: noteNamespace(for: reference))
+        noteEditOrigins[reference] = nil
+        mutateBoard(id: reference.boardID, action: "Delete note") { board in
+            board.cards.removeAll { $0.id == reference.cardID }
+            board.connections.removeAll { $0.a == reference.cardID || $0.b == reference.cardID }
+        }
+        notesUndoBoardID = reference.boardID
+        if selectedNote == reference { selectedNote = nil }
+        if currentBoard?.id == reference.boardID, selectedCardID == reference.cardID { selectedCardID = nil }
+        if editor?.reference == reference { editor = nil }
+        repairNoteSelection()
+    }
+
+    func showNoteInWhiteboard(_ reference: NoteID) {
+        guard !isClosing, card(for: reference) != nil else { return }
+        checkpointNoteNavigation()
+        closeFloatingEditor()
+        endConnectionEdit()
+        workspace.selectedBoardID = reference.boardID
+        workspace.mode = .whiteboard
+        selectedNote = reference
+        selectedCardID = reference.cardID
+        selectedConnectionID = nil
+        isConnectionInspectorVisible = false
+        canvasFocusNote = reference
+        scheduleSave()
+    }
+
+    func noteNamespace(for reference: NoteID) -> String {
+        assets.directoryURL.absoluteString + "#" + reference.boardID.uuidString
+    }
+
+    private func card(for reference: NoteID) -> ClueCard? {
+        workspace.boards.first(where: { $0.id == reference.boardID })?.cards.first(where: { $0.id == reference.cardID })
+    }
+
+    private var noteCreationBoard: ClueBoard? {
+        notesShowsAll ? selectedNoteBoard ?? currentBoard : currentBoard
+    }
+
+    private func repairNoteSelection() {
+        if let selectedNote, card(for: selectedNote) != nil,
+           notesShowsAll || selectedNote.boardID == currentBoard?.id { return }
+        selectedNote = NotesProjection.entries(workspace: workspace,
+            boardID: notesShowsAll ? nil : workspace.selectedBoardID).first?.reference
+    }
+
+    private func checkpointNoteNavigation() {
+        if mode == .notes || !noteEditOrigins.isEmpty {
+            CardDraftSession.checkpointAllOpenSessions(namespacePrefix: assets.directoryURL.absoluteString + "#")
+        }
+        for reference in Array(noteEditOrigins.keys) { finishNoteEditing(reference) }
+    }
+
+    private func closeFloatingEditor() {
+        guard let request = editor else { return }
+        CardDraftSession.requestSave(cardID: request.id, namespace: noteNamespace(for: request.reference))
+        editor = nil
+    }
+
+    @discardableResult
+    private func insertNote(blocks: [ContentBlock], header: String, boardID: UUID, center: MapPoint) -> NoteID? {
+        guard let owner = workspace.boards.first(where: { $0.id == boardID }) else { return nil }
+        let offset = Double(owner.cards.count % 5) * 20
+        let halfHeight = ClueCardGeometry.visibleBlocks(blocks).isEmpty ? Double(ClueCardGeometry.minimumShellHeight) / 2 : 100
+        let card = ClueCard(header: header, content: blocks,
+            position: MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset, y: center.y - halfHeight + offset))
+        mutateBoard(id: boardID, action: "Add note") { $0.cards.append(card) }
+        let reference = NoteID(boardID: boardID, cardID: card.id)
+        selectedNote = reference
+        notesUndoBoardID = boardID
+        return reference
     }
 
     func toggleDetails(_ id: UUID) {
@@ -227,8 +420,10 @@ final class AppStore: ObservableObject {
     }
 
     func resizeCard(_ id: UUID, width: Double, height: Double?, final: Bool) {
+        let owner = currentBoard?.cards.contains(where: { $0.id == id }) == true
+            ? currentBoard : workspace.boards.first(where: { $0.cards.contains { $0.id == id } })
         guard width.isFinite, height?.isFinite ?? true,
-              let owner = workspace.boards.first(where: { $0.cards.contains { $0.id == id } }),
+              let owner,
               let boardIndex = workspace.boards.firstIndex(where: { $0.id == owner.id }),
               let cardIndex = workspace.boards[boardIndex].cards.firstIndex(where: { $0.id == id }) else { return }
         let card = workspace.boards[boardIndex].cards[cardIndex]
@@ -300,6 +495,10 @@ final class AppStore: ObservableObject {
     }
 
     func deleteSelection() {
+        if mode == .notes {
+            if let selectedNote { deleteNote(selectedNote) }
+            return
+        }
         if let id = selectedCardID {
             mutateBoard(action: "Delete card") { board in
                 board.cards.removeAll { $0.id == id }
@@ -417,6 +616,7 @@ final class AppStore: ObservableObject {
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canUndo {
             manager.undo()
         } else {
+            checkpointNoteNavigation()
             undoManager.undo()
             undoRevision += 1
         }
@@ -427,6 +627,7 @@ final class AppStore: ObservableObject {
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canRedo {
             manager.redo()
         } else {
+            checkpointNoteNavigation()
             undoManager.redo()
             undoRevision += 1
         }
@@ -437,8 +638,11 @@ final class AppStore: ObservableObject {
     }
 
     func importMedia(_ urls: [URL], at point: MapPoint? = nil, into cardID: UUID? = nil) {
-        guard !isClosing, let boardID = currentBoard?.id else { return }
-        let placement = point ?? visibleCenter
+        guard !isClosing, let owner = mode == .notes ? noteCreationBoard : currentBoard else { return }
+        let boardID = owner.id
+        let placement = point ?? (mode == .notes ? owner.viewport.origin : visibleCenter)
+        let notesContext = mode == .notes ? NotesImportContext(selectedNote: selectedNote,
+            selectedBoardID: workspace.selectedBoardID, showsAll: notesShowsAll) : nil
         let repository = assets
         let token = UUID()
         pendingImports[token] = Task {
@@ -451,14 +655,17 @@ final class AppStore: ObservableObject {
                     }
                     return imported
                 }.value
-                appendImported(blocks, at: placement, into: cardID, boardID: boardID)
+                appendImported(blocks, at: placement, into: cardID, boardID: boardID, notesContext: notesContext)
             } catch { errorMessage = "Could not add media: \(error.localizedDescription)" }
         }
     }
 
     func importImageData(_ data: Data, at point: MapPoint? = nil, into cardID: UUID? = nil) {
-        guard !isClosing, let boardID = currentBoard?.id else { return }
-        let placement = point ?? visibleCenter
+        guard !isClosing, let owner = mode == .notes ? noteCreationBoard : currentBoard else { return }
+        let boardID = owner.id
+        let placement = point ?? (mode == .notes ? owner.viewport.origin : visibleCenter)
+        let notesContext = mode == .notes ? NotesImportContext(selectedNote: selectedNote,
+            selectedBoardID: workspace.selectedBoardID, showsAll: notesShowsAll) : nil
         let repository = assets
         let token = UUID()
         pendingImports[token] = Task {
@@ -467,7 +674,8 @@ final class AppStore: ObservableObject {
                 let assetID = try await Task.detached(priority: .userInitiated) {
                     try repository.importImage(data: data)
                 }.value
-                appendImported([ContentBlock(kind: .image, assetID: assetID)], at: placement, into: cardID, boardID: boardID)
+                appendImported([ContentBlock(kind: .image, assetID: assetID)], at: placement, into: cardID,
+                               boardID: boardID, notesContext: notesContext)
             } catch { errorMessage = "Could not add image: \(error.localizedDescription)" }
         }
     }
@@ -488,7 +696,10 @@ final class AppStore: ObservableObject {
         let isLink = Self.webURL(text) != nil && !text.contains("\n")
         let block = isLink ? ContentBlock(kind: .link, url: text) : ContentBlock(kind: .text, text: text)
         let header = isLink ? (Self.webURL(text)?.host ?? "Link") : String(text.split(separator: "\n").first.map(String.init)?.prefix(32) ?? "New Card")
-        _ = createCard(at: point, blocks: [block], header: header)
+        if mode == .notes, let owner = noteCreationBoard {
+            checkpointNoteNavigation()
+            _ = insertNote(blocks: [block], header: header, boardID: owner.id, center: owner.viewport.origin)
+        } else { _ = createCard(at: point, blocks: [block], header: header) }
     }
 
     static func webURL(_ value: String) -> URL? {
@@ -518,6 +729,7 @@ final class AppStore: ObservableObject {
     }
 
     func flush() async {
+        checkpointNoteNavigation()
         while !pendingImports.isEmpty {
             for task in Array(pendingImports.values) { await task.value }
         }
@@ -539,9 +751,13 @@ final class AppStore: ObservableObject {
     }
     func cancelTermination() { isClosing = false }
 
-    private func appendImported(_ blocks: [ContentBlock], at point: MapPoint?, into cardID: UUID?, boardID: UUID) {
+    private func appendImported(_ blocks: [ContentBlock], at point: MapPoint?, into cardID: UUID?, boardID: UUID,
+                                notesContext: NotesImportContext? = nil) {
         guard !blocks.isEmpty, let owner = workspace.boards.first(where: { $0.id == boardID }) else { return }
-        if let id = cardID, owner.cards.contains(where: { $0.id == id }) {
+        if let id = cardID {
+            // A targeted import is not a request to create another Card when
+            // the original Note has since been deleted.
+            guard owner.cards.contains(where: { $0.id == id }) else { return }
             mutateBoard(id: boardID, action: "Add media") { board in
                 guard let index = board.cards.firstIndex(where: { $0.id == id }) else { return }
                 board.cards[index].content.append(contentsOf: blocks)
@@ -551,7 +767,13 @@ final class AppStore: ObservableObject {
             let card = ClueCard(header: "", content: blocks,
                 position: MapPoint(x: center.x - ClueCard.defaultWidth / 2, y: center.y - 100))
             mutateBoard(id: boardID, action: "Add media") { $0.cards.append(card) }
-            if currentBoard?.id == boardID { selectCard(card.id) }
+            if let context = notesContext {
+                notesUndoBoardID = boardID
+                if mode == .notes, selectedNote == context.selectedNote,
+                   workspace.selectedBoardID == context.selectedBoardID, notesShowsAll == context.showsAll {
+                    selectedNote = NoteID(boardID: boardID, cardID: card.id)
+                }
+            } else if mode == .whiteboard, currentBoard?.id == boardID { selectCard(card.id) }
         }
     }
 
@@ -576,7 +798,6 @@ final class AppStore: ObservableObject {
         }
         manager.setActionName(action)
         if standalone { manager.endUndoGrouping() }
-        undoRevision += 1
     }
 
     private func restoreBoard(_ snapshot: ClueBoard, action: String) {
@@ -586,9 +807,14 @@ final class AppStore: ObservableObject {
         var restored = snapshot
         restored.viewport = current.viewport
         workspace.boards[index] = restored
+        for card in restored.cards {
+            let reference = NoteID(boardID: restored.id, cardID: card.id)
+            CardDraftSession.synchronize(card: card, namespace: noteNamespace(for: reference))
+        }
         if let selectedConnectionID, restored.connections.contains(where: { $0.id == selectedConnectionID }) {
             selectedCardID = nil
         } else { clearSelection() }
+        repairNoteSelection()
         scheduleSave()
     }
 

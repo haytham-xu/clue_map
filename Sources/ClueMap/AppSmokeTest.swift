@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-notes") {
+            await runNotesChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-previews") {
             await runPreviewChecks(store: store, reportURL: reportURL)
             return
@@ -257,6 +261,137 @@ enum AppSmokeTest {
     }
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
+
+    private static func runNotesChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            guard let originalBoard = store.currentBoard, let source = originalBoard.cards.first,
+                  let firstText = source.content.first(where: { $0.kind == .text }),
+                  let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let root = window.contentView, let originalCanvas = findCanvas(in: root),
+                  let mode = nativeViews(NSSegmentedControl.self, in: root).first(where: { $0.identifier?.rawValue == "clue-map-workspace-mode" }),
+                  let modeAction = mode.action else { throw SmokeError("No Notes mode test shell") }
+            let reference = NoteID(boardID: originalBoard.id, cardID: source.id)
+            window.setContentSize(NSSize(width: 1320, height: 850))
+            await settle()
+            let cameraBefore = originalCanvas.cameraViewport
+            mode.selectedSegment = 1
+            NSApp.sendAction(modeAction, to: mode.target, from: mode)
+            await settle()
+            checks["notes_is_a_peer_page"] = store.mode == .notes && findCanvas(in: root) == nil
+            checks["notes_keeps_current_board_scope"] = !store.notesShowsAll && store.currentBoard?.id == originalBoard.id
+            checks["notes_has_native_resizable_columns"] = nativeViews(NSSplitView.self, in: root).contains { $0.isVertical && $0.subviews.count >= 2 }
+            checks["notes_has_native_list"] = !nativeViews(NSTableView.self, in: root).isEmpty
+            store.selectNote(reference)
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            await settle()
+            guard let text = nativeViews(NSTextView.self, in: root).first(where: { $0.identifier?.rawValue == "clue-map-note-text-" + firstText.id.uuidString }) else {
+                throw SmokeError("No growing native Note text editor")
+            }
+            checks["notes_edits_inline_without_panel"] = store.editor == nil && cardEditorWindow(excluding: window) == nil
+            checks["notes_does_not_require_done_or_cancel"] = findButton(in: root, identifier: "clue-map-editor-done") == nil
+                && findButton(in: root, identifier: "clue-map-editor-cancel") == nil
+            let originalText = text.string
+            let contentSizeBefore = root.bounds.size
+            window.makeFirstResponder(text)
+            text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+            text.insertText("\nEdited in Notes.", replacementRange: NSRange(location: NSNotFound, length: 0))
+            await settle()
+            checks["notes_native_typing_autosaves"] = store.selectedNoteCard?.content.first?.text.contains("Edited in Notes.") == true
+            checks["notes_save_preserves_canvas_geometry"] = store.selectedNoteCard?.position == source.position
+                && store.selectedNoteCard?.width == source.width && store.selectedNoteCard?.height == source.height
+                && store.selectedNoteCard?.isDetailsExpanded == source.isDetailsExpanded
+            store.undo()
+            await settle()
+            checks["notes_native_text_undo"] = text.string == originalText && store.selectedNoteCard?.content.first?.text == originalText
+            let longText = originalText + "\n" + (1...18).map { "A readable note line \($0)." }.joined(separator: "\n")
+            text.string = longText
+            text.didChangeText()
+            await settle()
+            checks["notes_long_text_grows_beyond_card_editor_cap"] = text.frame.height > 250
+            checks["notes_long_text_scrolls_without_growing_window"] = abs(root.bounds.height - contentSizeBefore.height) < 1
+            checks["notes_reading_width_is_independent_from_canvas_card"] = text.frame.width > source.width + 30
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-editor.png"), window: window)
+            let other = try require(originalBoard.cards.dropFirst().first, "Need a second Note fixture")
+            text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+            text.insertText("\nSaved before switching.", replacementRange: NSRange(location: NSNotFound, length: 0))
+            store.selectNote(NoteID(boardID: originalBoard.id, cardID: other.id))
+            checks["notes_selection_flushes_latest_draft"] = store.workspace.boards.first(where: { $0.id == originalBoard.id })?.cards.first(where: { $0.id == source.id })?.content.first?.text.contains("Saved before switching.") == true
+            await settle()
+            store.setMode(.whiteboard)
+            await settle()
+            checks["notes_changes_are_shared_with_whiteboard"] = findCanvas(in: root)?.canvas.cardBounds[source.id] != nil
+                && store.currentBoard?.cards.first?.content.first?.text.contains("Saved before switching.") == true
+            let returnedCamera = findCanvas(in: root)?.cameraViewport
+            checks["ordinary_mode_switch_preserves_camera"] = returnedCamera?.origin == cameraBefore.origin
+                && returnedCamera?.magnification == cameraBefore.magnification
+            store.setMode(.notes)
+            await settle()
+            store.selectNote(reference)
+            await settle()
+            checks["notes_show_in_whiteboard_action_is_visible"] = pressAccessibleButton(in: root, label: "Show in Whiteboard")
+            await settle()
+            guard let focused = findCanvas(in: root), let bounds = focused.canvas.cardBounds[source.id] else { throw SmokeError("No focused Whiteboard Card") }
+            checks["notes_show_in_whiteboard_selects_and_focuses_same_card"] = store.mode == .whiteboard
+                && store.selectedCardID == source.id && store.currentBoard?.id == originalBoard.id
+                && hypot(focused.visibleWorldCenter.x - bounds.midX, focused.visibleWorldCenter.y - bounds.midY) < 1
+            store.setMode(.notes)
+            store.createBoard(name: "Another notes project")
+            let foreign = try require(store.createNote(), "Could not create a Note")
+            await settle()
+            let foreignTextBlock = try require(store.selectedNoteCard?.content.first, "No blank Note content")
+            guard let foreignText = nativeViews(NSTextView.self, in: root).first(where: { $0.identifier?.rawValue == "clue-map-note-text-" + foreignTextBlock.id.uuidString }) else { throw SmokeError("No new Note editor") }
+            checks["new_note_uses_inline_editor"] = store.editor == nil && store.mode == .notes && store.selectedNote == foreign
+            window.makeFirstResponder(foreignText)
+            foreignText.insertText("Foreign clue from Notes.", replacementRange: NSRange(location: 0, length: 0))
+            await settle()
+            store.selectBoard(originalBoard.id)
+            store.showAllNotes()
+            await settle()
+            let all = NotesProjection.entries(workspace: store.workspace)
+            checks["all_notes_spans_existing_boards"] = store.notesShowsAll && all.contains { $0.reference == reference }
+                && all.contains { $0.reference == foreign }
+            guard let table = nativeViews(NSTableView.self, in: root).first,
+                  let row = all.firstIndex(where: { $0.reference == foreign }) else { throw SmokeError("No All Notes table") }
+            table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            await settle()
+            checks["native_note_list_selects_composite_owner"] = store.selectedNote == foreign
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-all.png"), window: window)
+            guard let search = nativeViews(NSTextField.self, in: root).first(where: { $0.placeholderString == "Search notes" }) else { throw SmokeError("No native Note search") }
+            window.makeFirstResponder(search)
+            if let fieldEditor = search.currentEditor() as? NSTextView {
+                fieldEditor.selectAll(nil)
+                fieldEditor.insertText("Foreign clue", replacementRange: NSRange(location: NSNotFound, length: 0))
+            }
+            await settle()
+            checks["notes_native_search_filters_list"] = nativeViews(NSTableView.self, in: root).first?.numberOfRows == 1
+                && store.selectedNote == foreign
+            window.makeFirstResponder(nil)
+            store.deleteNote(foreign)
+            checks["note_delete_removes_same_card"] = store.workspace.boards.first(where: { $0.id == foreign.boardID })?.cards.contains(where: { $0.id == foreign.cardID }) == false
+            store.undo()
+            checks["notes_delete_undo_restores_owning_board"] = store.workspace.boards.first(where: { $0.id == foreign.boardID })?.cards.contains(where: { $0.id == foreign.cardID }) == true
+            await settle()
+            store.selectBoard(originalBoard.id)
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-page.png"), window: window)
+            CardDraftSession.checkpointAllOpenSessions()
+            await store.flush()
+            let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+            checks["notes_mode_and_content_persist"] = reopened?.mode == .notes
+                && reopened?.boards.first(where: { $0.id == originalBoard.id })?.cards.first(where: { $0.id == source.id })?.content.first?.text.contains("Saved before switching.") == true
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let result: [String: Any] = ["success": success, "checks": checks, "messages": messages]
+        if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        }
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
 
     private static func runPreviewChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
@@ -857,7 +992,9 @@ enum AppSmokeTest {
     }
 
     private static func requireControl(_ root: NSView, segments: Int) throws -> NSSegmentedControl {
-        guard let control = nativeViews(NSSegmentedControl.self, in: root).first(where: { $0.segmentCount == segments }) else {
+        let candidates = nativeViews(NSSegmentedControl.self, in: root).filter { $0.segmentCount == segments }
+        let control = segments == 2 ? candidates.first(where: { $0.label(forSegment: 0) == "Free" }) ?? candidates.first : candidates.first
+        guard let control else {
             throw SmokeError("Missing native segmented inspector control")
         }
         return control

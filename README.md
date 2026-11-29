@@ -6,6 +6,8 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 
 ## Workspace
 
+Switch between **Whiteboard** and **Notes** in the toolbar or with Command-1 / Command-2. Both pages use the same cards.
+
 - Create and switch between separate boards.
 - Cards display only populated title, content and details sections. Content and details support ordered text, links, images and videos.
 - Adding media creates a compact card without a title or details. Single-click to edit; clicking outside saves and closes. Only Cancel discards changes. Pending imports finish before saving a closing editor.
@@ -14,6 +16,12 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 - Drag headers, or the top edge of an untitled card, to arrange clues. Pan and zoom in an unbounded canvas.
 - Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
 - The right connection inspector disappears completely when closed. It never opens a modal sheet.
+
+## Notes
+
+Notes shows the current Board as a searchable list, with **All Notes** available in the left sidebar. Select a note to read and edit its full text, links, images and videos in the right pane. Text grows naturally with the page; a card's canvas dimensions do not constrain reading. Changes save automatically. Details has its own collapsed section in Notes. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched.
+
+**New Note** creates a card in the current Board. In All Notes, it follows the selected note's Board, or the current Board if none is selected. **Show in Whiteboard** selects the owning Board and focuses the same card. Ordinary mode switching preserves the whiteboard camera. Deleting a note removes its card and connections; Undo restores them. Pending media imports keep their original destination through navigation and quit.
 
 ## Link previews
 
@@ -42,7 +50,8 @@ Lines can cross. Normal non-overlapping layouts avoid card shell interiors. Deta
 
 | Shortcut | Action |
 | --- | --- |
-| Command-N | New card |
+| Command-N | New card / note |
+| Command-1 / Command-2 | Whiteboard / Notes |
 | Shift-Command-N | New board |
 | Command-V | Paste |
 | Shift-Command-V | Paste as new card |
@@ -72,4 +81,4 @@ Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CL
 
 ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
 
-Schema 8 reads versions 1–7 and adds a per-block link display mode. Existing links default to Link; card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers are separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+Schema 9 reads versions 1–8 and remembers the workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.

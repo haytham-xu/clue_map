@@ -96,7 +96,7 @@ struct LinkPreviewTests {
         let repository = WorkspaceRepository(directoryURL: directory)
         try bytes.write(to: repository.documentURL)
         var loaded = try #require(try await repository.load())
-        #expect(loaded.schemaVersion == 8)
+        #expect(loaded.schemaVersion == WorkspaceDocument.currentSchemaVersion)
         #expect(loaded.boards == document.boards)
         #expect(try Data(contentsOf: repository.documentURL) == bytes)
         loaded.boards[0].cards[0].content[0].linkDisplayMode = .preview

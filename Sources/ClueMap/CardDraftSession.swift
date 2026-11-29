@@ -16,20 +16,26 @@ final class CardDraftSession: ObservableObject {
     private var disposition = Disposition.editing
     private let save: (ClueCard) -> Void
     private let reportError: (String) -> Void
+    private var checkpointAction: ((ClueCard) -> Void)?
 
-    init(card: ClueCard, reportError: @escaping (String) -> Void = { _ in }, save: @escaping (ClueCard) -> Void) {
+    init(card: ClueCard, reportError: @escaping (String) -> Void = { _ in },
+         checkpoint: ((ClueCard) -> Void)? = nil, save: @escaping (ClueCard) -> Void) {
         draft = card
         self.save = save
         self.reportError = reportError
+        checkpointAction = checkpoint
     }
 
     static func reusable(card: ClueCard, namespace: String, reportError: @escaping (String) -> Void,
-                         save: @escaping (ClueCard) -> Void) -> CardDraftSession {
+                         checkpoint: ((ClueCard) -> Void)? = nil, save: @escaping (ClueCard) -> Void) -> CardDraftSession {
         if let session = openSessions.values.first(where: { $0.namespace == namespace && $0.draft.id == card.id }) {
             session.disposition = .editing
+            // A still-importing draft can move between the panel and Notes.
+            // Its owner stays the same, while autosave follows its presentation.
+            session.checkpointAction = checkpoint
             return session
         }
-        let session = CardDraftSession(card: card, reportError: reportError, save: save)
+        let session = CardDraftSession(card: card, reportError: reportError, checkpoint: checkpoint, save: save)
         let id = UUID()
         session.registryID = id
         session.namespace = namespace
@@ -48,6 +54,42 @@ final class CardDraftSession: ObservableObject {
         for session in Array(openSessions.values) where session.draft.id == cardID && session.namespace == namespace {
             session.requestSave()
         }
+    }
+
+    static func checkpointAllOpenSessions(namespacePrefix: String? = nil) {
+        for session in Array(openSessions.values) {
+            if let namespacePrefix, session.namespace?.hasPrefix(namespacePrefix) != true { continue }
+            session.checkpoint()
+        }
+    }
+
+    static func cancel(cardID: UUID, namespace: String) {
+        for session in Array(openSessions.values) where session.draft.id == cardID && session.namespace == namespace {
+            session.cancel()
+        }
+    }
+
+    static func synchronize(card: ClueCard, namespace: String) {
+        for session in Array(openSessions.values) where session.draft.id == card.id && session.namespace == namespace {
+            session.reloadFromExternal(card)
+        }
+    }
+
+    /// Persist the current text without ending the editing/import session.
+    /// Blank editing blocks remain addressable until the final save cleans them.
+    func checkpoint() {
+        guard disposition == .editing || disposition == .saveRequested,
+              let checkpointAction else { return }
+        var result = draft
+        result.header = result.header.trimmingCharacters(in: .whitespacesAndNewlines)
+        checkpointAction(result)
+    }
+
+    /// Structural Undo updates the owned content, not the lifetime of imports.
+    /// Ordinary autosave echoes deliberately never call this method.
+    func reloadFromExternal(_ card: ClueCard) {
+        guard disposition == .editing || disposition == .saveRequested, card.id == draft.id else { return }
+        draft = card
     }
 
     private func unregister() {

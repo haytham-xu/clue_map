@@ -3,68 +3,146 @@ import ClueMapCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum CardEditorPresentation: Equatable { case panel, notes }
+
 struct CardEditor: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: CardDraftSession
     @FocusState private var focusedBlockID: UUID?
+    @State private var notesDetailsExpanded = false
+    @State private var checkpointTask: Task<Void, Never>?
     let assets: AssetRepository
     private let linkPreviews: LinkPreviewStore?
     private let closeAction: (() -> Void)?
     private let editorHeight: CGFloat
+    private let presentation: CardEditorPresentation
+    private let currentCard: ClueCard
+    private let synchronizationRevision: Int
+    private let endEditing: (() -> Void)?
+    private var isNotes: Bool { presentation == .notes }
 
     init(card: ClueCard, assets: AssetRepository, save: @escaping (ClueCard) -> Void,
          reportError: @escaping (String) -> Void = { _ in }, close: (() -> Void)? = nil, height: CGFloat = 730,
-         linkPreviews: LinkPreviewStore? = nil) {
-        _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card, namespace: assets.directoryURL.absoluteString,
-                                                                    reportError: reportError, save: save))
+         linkPreviews: LinkPreviewStore? = nil, presentation: CardEditorPresentation = .panel,
+         checkpoint: ((ClueCard) -> Void)? = nil, namespace: String? = nil,
+         synchronizationRevision: Int = 0, endEditing: (() -> Void)? = nil) {
+        _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card,
+            namespace: namespace ?? assets.directoryURL.absoluteString,
+            reportError: reportError, checkpoint: checkpoint, save: save))
         self.assets = assets
         self.linkPreviews = linkPreviews
         closeAction = close
         editorHeight = height
+        self.presentation = presentation
+        currentCard = card
+        self.synchronizationRevision = synchronizationRevision
+        self.endEditing = endEditing
     }
 
     var body: some View {
+        Group {
+            if isNotes {
+                editorBody.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .textBackgroundColor))
+                    .accessibilityIdentifier("clue-map-note-editor")
+            } else {
+                editorBody.frame(width: 640, height: editorHeight)
+                    .background(Color(nsColor: .windowBackgroundColor))
+            }
+        }
+        .onChange(of: session.draft) { _, _ in
+            guard isNotes else { return }
+            checkpointTask?.cancel()
+            let draftSession = session
+            checkpointTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard !Task.isCancelled else { return }
+                draftSession.checkpoint()
+            }
+        }
+        .onChange(of: synchronizationRevision) { _, _ in
+            guard isNotes else { return }
+            checkpointTask?.cancel()
+            session.reloadFromExternal(currentCard)
+        }
+        .onAppear {
+            if isNotes, session.draft.header.isEmpty,
+               let block = session.draft.content.first, block.kind == .text, block.text.isEmpty {
+                focusedBlockID = block.id
+            }
+        }
+        .onDisappear {
+            checkpointTask?.cancel()
+            if isNotes { session.checkpoint() }
+            session.requestSave()
+            if isNotes { endEditing?() }
+        }
+    }
+
+    private var editorBody: some View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Title").font(.system(size: 12, weight: .semibold))
-                        TextField("Title (optional)", text: $session.draft.header).textFieldStyle(.roundedBorder)
-                            .accessibilityIdentifier("clue-map-editor-title")
-                        Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    if isNotes {
+                        TextField("Title", text: $session.draft.header, axis: .vertical)
+                            .textFieldStyle(.plain).font(.system(size: 26, weight: .semibold))
+                            .accessibilityIdentifier("clue-map-note-title")
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Title").font(.system(size: 12, weight: .semibold))
+                            TextField("Title (optional)", text: $session.draft.header).textFieldStyle(.roundedBorder)
+                                .accessibilityIdentifier("clue-map-editor-title")
+                            Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
                     }
                     contentSection(title: "Content", subtitle: "Visible on the board when it contains blocks", items: $session.draft.content, isDetails: false)
-                    contentSection(title: "Details", subtitle: "Shown when added; collapsed by default", items: $session.draft.details, isDetails: true)
-                }.padding(24)
+                    if isNotes {
+                        Divider()
+                        DisclosureGroup("Details", isExpanded: $notesDetailsExpanded) {
+                            contentSection(title: "Details", subtitle: "", items: $session.draft.details, isDetails: true)
+                                .padding(.top, 12)
+                        }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                            .accessibilityIdentifier("clue-map-note-details-toggle")
+                    } else {
+                        contentSection(title: "Details", subtitle: "Shown when added; collapsed by default", items: $session.draft.details, isDetails: true)
+                    }
+                }.padding(isNotes ? 26 : 24).frame(maxWidth: isNotes ? 860 : .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .top)
             }
-            Divider()
-            HStack {
-                if session.importsInFlight > 0 { ProgressView().controlSize(.small) }
-                if let error = session.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
-                Spacer()
-                EditorActionButton(title: "Cancel", identifier: "clue-map-editor-cancel", small: false) {
-                    session.cancel(); closeEditor()
-                }.fixedSize()
-                EditorActionButton(title: "Done", identifier: "clue-map-editor-done", small: false, isDefault: true) {
-                    session.requestSave(); closeEditor()
-                }.fixedSize()
-            }.padding(18)
+            if !isNotes || session.importsInFlight > 0 || session.error != nil {
+                Divider()
+                HStack {
+                    if session.importsInFlight > 0 {
+                        ProgressView().controlSize(.small)
+                        if isNotes { Text("Adding media…").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    if let error = session.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                    Spacer()
+                    if !isNotes {
+                        EditorActionButton(title: "Cancel", identifier: "clue-map-editor-cancel", small: false) {
+                            session.cancel(); closeEditor()
+                        }.fixedSize()
+                        EditorActionButton(title: "Done", identifier: "clue-map-editor-done", small: false, isDefault: true) {
+                            session.requestSave(); closeEditor()
+                        }.fixedSize()
+                    }
+                }.padding(isNotes ? 12 : 18)
+            }
         }
-        .frame(width: 640, height: editorHeight)
-        .background(Color(nsColor: .windowBackgroundColor))
-        .onDisappear { session.requestSave() }
     }
 
     private func closeEditor() { if let closeAction { closeAction() } else { dismiss() } }
 
     private func contentSection(title: String, subtitle: String, items: Binding<[ContentBlock]>, isDetails: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(.system(size: 14, weight: .semibold))
-                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
+            if !isNotes {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(title).font(.system(size: 14, weight: .semibold))
+                        Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                    Spacer()
                 }
-                Spacer()
             }
             insertionBar(items: items, isDetails: isDetails, anchor: .start(in: items.wrappedValue), atStart: true)
             if items.wrappedValue.isEmpty {
@@ -76,7 +154,7 @@ struct CardEditor: View {
             }
             ForEach(items) { block in
                 let blockID = block.wrappedValue.id
-                EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, focusedBlockID: $focusedBlockID,
+                EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, presentation: presentation, focusedBlockID: $focusedBlockID,
                     moveUp: { move(blockID, in: items, offset: -1) },
                     moveDown: { move(blockID, in: items, offset: 1) },
                     remove: { items.wrappedValue.removeAll { $0.id == blockID } })
@@ -88,7 +166,7 @@ struct CardEditor: View {
 
     private func insertionBar(items: Binding<[ContentBlock]>, isDetails: Bool,
                               anchor: ContentInsertionAnchor, atStart: Bool) -> some View {
-        BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0,
+        BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0, compact: isNotes,
             insertText: { insert(kind: .text, at: anchor, into: items) },
             insertLink: { insert(kind: .link, at: anchor, into: items) },
             insertImage: { chooseMedia(video: false, isDetails: isDetails, at: anchor) },
@@ -121,7 +199,7 @@ struct CardEditor: View {
         panel.allowedContentTypes = video ? [.movie] : [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.message = "Add to this card"
+        panel.message = isNotes ? "Add to this note" : "Add to this card"
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             Task { @MainActor in
                 guard response == .OK else {
@@ -165,10 +243,14 @@ private struct EditorBlockRow: View {
     @Binding var block: ContentBlock
     let assets: AssetRepository
     let linkPreviews: LinkPreviewStore?
+    let presentation: CardEditorPresentation
     let focusedBlockID: FocusState<UUID?>.Binding
     let moveUp: () -> Void
     let moveDown: () -> Void
     let remove: () -> Void
+    @State private var hovering = false
+    private var isNotes: Bool { presentation == .notes }
+    private var quietText: Bool { isNotes && block.kind == .text }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -180,9 +262,13 @@ private struct EditorBlockRow: View {
                 Button(action: moveDown) { Image(systemName: "arrow.down") }.help("Move down")
                 Button(action: remove) { Image(systemName: "trash") }.help("Remove block")
             }.buttonStyle(.borderless).font(.system(size: 11))
+                .opacity(quietText && !hovering && focusedBlockID.wrappedValue != block.id ? 0 : 1)
+                .allowsHitTesting(!quietText || hovering || focusedBlockID.wrappedValue == block.id)
             editor
-        }.padding(12).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(0.075), lineWidth: 0.7))
+        }.padding(quietText ? 5 : 12)
+            .background(Color.primary.opacity(quietText ? 0 : 0.025), in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(quietText ? 0 : 0.075), lineWidth: 0.7))
+            .onHover { hovering = $0 }
     }
 
     private var title: String {
@@ -195,10 +281,17 @@ private struct EditorBlockRow: View {
     @ViewBuilder private var editor: some View {
         switch block.kind {
         case .text:
-            TextEditor(text: $block.text).font(.system(size: 13)).scrollContentBackground(.hidden)
-                .focused(focusedBlockID, equals: block.id)
-                .frame(minHeight: 75, maxHeight: 120)
-                .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            if isNotes {
+                GrowingNoteTextEditor(text: $block.text, identifier: "clue-map-note-text-" + block.id.uuidString,
+                    requestsFocus: focusedBlockID.wrappedValue == block.id,
+                    didFocus: { focusedBlockID.wrappedValue = block.id })
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                TextEditor(text: $block.text).font(.system(size: 13)).scrollContentBackground(.hidden)
+                    .focused(focusedBlockID, equals: block.id)
+                    .frame(minHeight: 75, maxHeight: 120)
+                    .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            }
         case .link:
             TextField("Display name (optional)", text: $block.text).textFieldStyle(.roundedBorder)
                 .accessibilityIdentifier("clue-map-link-name-\(block.id.uuidString)")
@@ -224,9 +317,9 @@ private struct EditorBlockRow: View {
                 LinkPreviewEditorStatus(block: block, linkPreviews: linkPreviews)
             }
         case .image:
-            if let id = block.assetID { AssetThumbnail(assetID: id, assets: assets, height: 160) }
+            if let id = block.assetID { AssetThumbnail(assetID: id, assets: assets, height: isNotes ? 260 : 160) }
         case .video:
-            if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: 180) }
+            if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: isNotes ? 240 : 180) }
         }
     }
 }
@@ -269,6 +362,7 @@ private struct LinkPreviewEditorStatus: View {
 private struct BlockInsertionBar: View {
     let atStart: Bool
     let importing: Bool
+    var compact = false
     let insertText: () -> Void
     let insertLink: () -> Void
     let insertImage: () -> Void
@@ -277,25 +371,52 @@ private struct BlockInsertionBar: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            Text(atStart ? "Start" : "Insert here")
-                .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 54, alignment: .leading)
-            EditorActionButton(title: "Text", symbol: "plus", identifier: "clue-map-insert-text",
-                               label: "Insert text here", action: insertText).fixedSize()
-            EditorActionButton(title: "Link", symbol: "plus", identifier: "clue-map-insert-link",
-                               label: "Insert a link here", action: insertLink).fixedSize()
-            EditorActionButton(title: "Image", symbol: "plus", identifier: "clue-map-insert-image",
-                               label: "Insert an image here", enabled: !importing, action: insertImage).fixedSize()
-            EditorActionButton(title: "Video", symbol: "plus", identifier: "clue-map-insert-video",
-                               label: "Insert a video here", enabled: !importing, action: insertVideo).fixedSize()
-            EditorActionButton(title: "", symbol: "doc.on.clipboard", identifier: "clue-map-insert-paste-image",
-                               label: "Paste an image here", enabled: !importing, action: pasteImage).fixedSize()
-            Spacer(minLength: 0)
+        Group {
+            if compact {
+                ViewThatFits(in: .horizontal) {
+                    singleRow
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 7) { textButton; linkButton; imageButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { videoButton; pasteButton; Spacer(minLength: 0) }
+                    }
+                }
+            } else { singleRow }
         }
         .font(.system(size: 11)).controlSize(.small).buttonStyle(.bordered)
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(Color.primary.opacity(hovering ? 0.045 : 0.018), in: RoundedRectangle(cornerRadius: 8))
         .onHover { hovering = $0 }
+    }
+
+    private var singleRow: some View {
+        HStack(spacing: 7) {
+            if !compact {
+                Text(atStart ? "Start" : "Insert here")
+                    .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 54, alignment: .leading)
+            }
+            textButton; linkButton; imageButton; videoButton; pasteButton
+            Spacer(minLength: 0)
+        }
+    }
+    private var textButton: some View {
+        EditorActionButton(title: "Text", symbol: "plus", identifier: "clue-map-insert-text",
+                           label: "Insert text here", action: insertText).fixedSize()
+    }
+    private var linkButton: some View {
+        EditorActionButton(title: "Link", symbol: "plus", identifier: "clue-map-insert-link",
+                           label: "Insert a link here", action: insertLink).fixedSize()
+    }
+    private var imageButton: some View {
+        EditorActionButton(title: "Image", symbol: "plus", identifier: "clue-map-insert-image",
+                           label: "Insert an image here", enabled: !importing, action: insertImage).fixedSize()
+    }
+    private var videoButton: some View {
+        EditorActionButton(title: "Video", symbol: "plus", identifier: "clue-map-insert-video",
+                           label: "Insert a video here", enabled: !importing, action: insertVideo).fixedSize()
+    }
+    private var pasteButton: some View {
+        EditorActionButton(title: "", symbol: "doc.on.clipboard", identifier: "clue-map-insert-paste-image",
+                           label: "Paste an image here", enabled: !importing, action: pasteImage).fixedSize()
     }
 }
 

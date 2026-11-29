@@ -32,6 +32,7 @@ struct MapCanvasView: NSViewRepresentable {
     var actions: CanvasActions
     var cardContent: (ClueCard, Bool) -> AnyView
     var newConnectionType: ConnectionType = .anchored
+    var requestedFocusCardID: UUID? = nil
 
     func makeNSView(context: Context) -> ClueCanvasScrollView {
         let view = ClueCanvasScrollView()
@@ -108,6 +109,8 @@ final class ClueCanvasDocumentView: NSView {
     private var camera = CanvasCamera()
     private var lastConfiguredViewport: CanvasViewport?
     private var lastReportedViewport: CanvasViewport?
+    private var lastConfiguredFocusCardID: UUID?
+    private var pendingFocusCardID: UUID?
     private var pendingLegacyViewport: CanvasViewport?
     private var viewportGeneration = 0
     private var sourceCardID: UUID?
@@ -257,6 +260,11 @@ final class ClueCanvasDocumentView: NSView {
         }
         lastConfiguredViewport = viewport
         synchronizeHosts(configuration)
+        if changedBoard || lastConfiguredFocusCardID != configuration.requestedFocusCardID {
+            lastConfiguredFocusCardID = configuration.requestedFocusCardID
+            pendingFocusCardID = configuration.requestedFocusCardID
+        }
+        performRequestedCardFocus()
         scheduleRoutes()
         reportViewport()
         invalidateCanvas()
@@ -271,9 +279,20 @@ final class ClueCanvasDocumentView: NSView {
 
     func viewportSizeChanged() {
         convertLegacyViewportIfPossible()
+        performRequestedCardFocus()
         repositionHosts()
         reportViewport()
         invalidateCanvas()
+    }
+
+    private func performRequestedCardFocus() {
+        guard let id = pendingFocusCardID, bounds.width > 1, bounds.height > 1 else { return }
+        guard let rect = cardBounds[id] else {
+            if board?.cards.contains(where: { $0.id == id }) != true { pendingFocusCardID = nil }
+            return
+        }
+        pendingFocusCardID = nil
+        focus(center: MapPoint(x: rect.midX, y: rect.midY))
     }
 
     private func synchronizeHosts(_ configuration: MapCanvasView) {

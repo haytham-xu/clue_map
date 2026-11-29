@@ -58,7 +58,7 @@ struct ClueMapApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Card") { store.createAndEditCard() }
+                Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
                     .keyboardShortcut("n").disabled(!store.isReady || store.editor != nil)
                 Button("New Board") { store.createBoard() }
                     .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
@@ -68,14 +68,24 @@ struct ClueMapApp: App {
                 Button("Redo") { store.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
-                Button("Paste as new card") { store.paste(at: store.visibleCenter) }
+                Button(store.mode == .notes ? "Paste as new note" : "Paste as new card") { store.paste(at: store.visibleCenter) }
                     .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
             }
+            CommandMenu("View") {
+                Button("Whiteboard") { store.setMode(.whiteboard) }.keyboardShortcut("1")
+                Button("Notes") { store.setMode(.notes) }.keyboardShortcut("2")
+            }
             CommandMenu("Board") {
-                Button("Edit selected card") { if let id = store.selectedCardID { store.editCard(id) } }
-                    .disabled(store.selectedCardID == nil || store.editor != nil)
-                Button("Delete selected") { store.deleteSelection() }
-                    .disabled((store.selectedCardID == nil && store.selectedConnectionID == nil) || store.editor != nil)
+                if store.mode == .whiteboard {
+                    Button("Edit selected card") { if let id = store.selectedCardID { store.editCard(id) } }
+                        .disabled(store.selectedCardID == nil || store.editor != nil)
+                } else {
+                    Button("Show note in Whiteboard") { if let ref = store.selectedNote { store.showNoteInWhiteboard(ref) } }
+                        .disabled(store.selectedNote == nil)
+                }
+                Button(store.mode == .notes ? "Delete selected note" : "Delete selected") { store.deleteSelection() }
+                    .disabled(store.mode == .notes ? store.selectedNote == nil :
+                        (store.selectedCardID == nil && store.selectedConnectionID == nil) || store.editor != nil)
             }
         }
     }

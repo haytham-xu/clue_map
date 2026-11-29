@@ -307,19 +307,39 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
+    case whiteboard, notes
+
+    public var displayName: String {
+        switch self { case .whiteboard: "Whiteboard"; case .notes: "Notes" }
+    }
+}
+
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 8
+    public static let currentSchemaVersion = 9
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?
     public var boards: [ClueBoard]
+    public var mode: WorkspaceMode
 
     public init(
         schemaVersion: Int = WorkspaceDocument.currentSchemaVersion,
-        selectedBoardID: UUID? = nil, boards: [ClueBoard] = []
+        selectedBoardID: UUID? = nil, boards: [ClueBoard] = [], mode: WorkspaceMode = .whiteboard
     ) {
         self.schemaVersion = schemaVersion
         self.selectedBoardID = selectedBoardID
         self.boards = boards
+        self.mode = mode
+    }
+
+    private enum CodingKeys: String, CodingKey { case schemaVersion, selectedBoardID, boards, mode }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        selectedBoardID = try values.decodeIfPresent(UUID.self, forKey: .selectedBoardID)
+        boards = try values.decode([ClueBoard].self, forKey: .boards)
+        mode = try values.decodeIfPresent(WorkspaceMode.self, forKey: .mode) ?? .whiteboard
     }
 }

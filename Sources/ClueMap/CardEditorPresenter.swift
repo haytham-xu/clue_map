@@ -1,4 +1,5 @@
 import AppKit
+import ClueMapCore
 import SwiftUI
 
 /// A nonmodal native editor stays open while its own media picker is presented.
@@ -32,7 +33,7 @@ struct CardEditorPresenter: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSWindowDelegate {
         var store: AppStore
         private var panel: EditorPanel?
-        private var cardID: UUID?
+        private var cardReference: NoteID?
         private var monitor: Any?
         private var deactivation: NSObjectProtocol?
 
@@ -41,9 +42,10 @@ struct CardEditorPresenter: NSViewRepresentable {
         func update(anchor: NSView) {
             guard let parent = anchor.window else { return }
             guard !store.isClosing, let request = store.editor else { closeEditor(); return }
-            if panel?.isVisible == true, cardID == request.id { return }
+            if panel?.isVisible == true, cardReference == request.reference { return }
             closeEditor()
-            cardID = request.id
+            let reference = request.reference
+            cardReference = reference
             let screen = parent.screen?.visibleFrame ?? parent.frame
             let size = CGSize(width: 640, height: min(730, max(320, screen.height - 24)))
             let center = CGPoint(x: parent.frame.midX, y: parent.frame.midY)
@@ -59,8 +61,9 @@ struct CardEditorPresenter: NSViewRepresentable {
             editor.delegate = self
             editor.setAccessibilityLabel("Card editor")
             let hosting = NSHostingView(rootView: CardEditor(card: request.card, assets: store.assets,
-                save: store.saveCard, reportError: { [weak store] in store?.errorMessage = $0 },
-                close: { [weak self] in self?.dismissEditor() }, height: size.height, linkPreviews: store.linkPreviews))
+                save: { [weak store] in store?.saveCard($0, in: reference.boardID) }, reportError: { [weak store] in store?.errorMessage = $0 },
+                close: { [weak self] in self?.dismissEditor() }, height: size.height, linkPreviews: store.linkPreviews,
+                namespace: store.noteNamespace(for: reference)))
             hosting.wantsLayer = true
             hosting.layer?.cornerRadius = 14
             hosting.layer?.masksToBounds = true
@@ -100,20 +103,20 @@ struct CardEditorPresenter: NSViewRepresentable {
         }
 
         private func dismissEditor() {
-            let previous = cardID
-            if store.editor?.id == previous { store.editor = nil }
-            if let previous { CardDraftSession.requestSave(cardID: previous, namespace: store.assets.directoryURL.absoluteString) }
+            let previous = cardReference
+            if store.editor?.reference == previous { store.editor = nil }
+            if let previous { CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous)) }
             closeEditor()
         }
 
         private func closeEditor() {
             guard let panel else { return }
             self.panel = nil
-            let previous = cardID
-            cardID = nil
+            let previous = cardReference
+            cardReference = nil
             panel.delegate = nil
             panel.close()
-            if let previous { CardDraftSession.requestSave(cardID: previous, namespace: store.assets.directoryURL.absoluteString) }
+            if let previous { CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous)) }
         }
 
         func windowWillClose(_ notification: Notification) { dismissEditor() }

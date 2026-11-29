@@ -17,7 +17,8 @@ struct MainView: View {
                 if let board = store.currentBoard {
                     toolbar(board)
                     Divider()
-                    canvas(board)
+                    if store.mode == .notes { NotesView(store: store) }
+                    else { canvas(board) }
                     Divider()
                     statusBar(board)
                 } else {
@@ -27,7 +28,7 @@ struct MainView: View {
                     Spacer()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store.isConnectionInspectorVisible, store.currentConnection != nil {
+            if store.mode == .whiteboard, store.isConnectionInspectorVisible, store.currentConnection != nil {
                 Divider()
                 ConnectionInspector(store: store).frame(width: 310)
             }
@@ -37,9 +38,9 @@ struct MainView: View {
         .animation(.easeInOut(duration: 0.16), value: store.isSidebarCollapsed)
         .animation(.easeInOut(duration: 0.16), value: store.isConnectionInspectorVisible)
         .background(CardEditorPresenter(store: store))
-        .onChange(of: store.editor?.id) { previous, current in
+        .onChange(of: store.editor?.reference) { previous, current in
             if previous != current, let previous {
-                CardDraftSession.requestSave(cardID: previous, namespace: store.assets.directoryURL.absoluteString)
+                CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous))
             }
         }
         .sheet(item: $renameRequest) { request in
@@ -65,6 +66,22 @@ struct MainView: View {
                     sidebarToggle
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
+            if store.mode == .notes {
+                Button { store.showAllNotes() } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "doc.text").font(.system(size: 14)).frame(width: 20)
+                        if !store.isSidebarCollapsed {
+                            Text("All Notes").font(.system(size: 12, weight: store.notesShowsAll ? .medium : .regular))
+                            Spacer(minLength: 0)
+                            Text("\(store.workspace.boards.reduce(0) { $0 + $1.cards.count })").font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
+                    }.padding(.horizontal, store.isSidebarCollapsed ? 8 : 11).frame(height: 38)
+                        .frame(maxWidth: .infinity).contentShape(Rectangle())
+                        .background(store.notesShowsAll ? MapTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                        .foregroundStyle(store.notesShowsAll ? MapTheme.accent : Color.primary.opacity(0.8))
+                }.buttonStyle(.plain).help("All Notes").accessibilityLabel("All Notes")
+                    .accessibilityIdentifier("clue-map-all-notes").padding(.horizontal, 10).padding(.bottom, 12)
+            }
             HStack {
                 if !store.isSidebarCollapsed {
                     Text("BOARDS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
@@ -80,14 +97,14 @@ struct MainView: View {
                             HStack(spacing: 9) {
                                 Image(systemName: "rectangle.3.group").font(.system(size: 14)).frame(width: 20)
                                 if !store.isSidebarCollapsed {
-                                    Text(board.name).font(.system(size: 12, weight: store.workspace.selectedBoardID == board.id ? .medium : .regular)).lineLimit(1)
+                                    Text(board.name).font(.system(size: 12, weight: boardIsSelected(board.id) ? .medium : .regular)).lineLimit(1)
                                     Spacer(minLength: 0)
                                     Text("\(board.cards.count)").font(.system(size: 10)).foregroundStyle(.secondary)
                                 }
                             }.padding(.horizontal, store.isSidebarCollapsed ? 8 : 11).frame(height: 38)
                                 .frame(maxWidth: .infinity).contentShape(Rectangle())
-                                .background(store.workspace.selectedBoardID == board.id ? MapTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
-                                .foregroundStyle(store.workspace.selectedBoardID == board.id ? MapTheme.accent : Color.primary.opacity(0.8))
+                                .background(boardIsSelected(board.id) ? MapTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                                .foregroundStyle(boardIsSelected(board.id) ? MapTheme.accent : Color.primary.opacity(0.8))
                         }.buttonStyle(.plain).help(board.name).accessibilityLabel(board.name)
                             .accessibilityIdentifier("clue-map-board-\(board.id.uuidString)")
                             .contextMenu { Button("Rename…") { renameRequest = BoardRenameRequest(id: board.id, name: board.name) } }
@@ -113,6 +130,9 @@ struct MainView: View {
         Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 22, weight: .medium))
             .foregroundStyle(MapTheme.accent).frame(width: 28, height: 30)
     }
+    private func boardIsSelected(_ id: UUID) -> Bool {
+        store.workspace.selectedBoardID == id && !(store.mode == .notes && store.notesShowsAll)
+    }
     private var sidebarToggle: some View {
         PanelIconButton(symbol: "sidebar.left",
                         label: store.isSidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
@@ -123,21 +143,30 @@ struct MainView: View {
     private func toolbar(_ board: ClueBoard) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(board.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
-                Text("\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
+                Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
+                Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
+                        "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            PanelIconButton(symbol: "sidebar.right", label: store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector",
+            WorkspaceModePicker(mode: store.mode, action: store.setMode).frame(width: 186, height: 27)
+            if store.mode == .whiteboard {
+                PanelIconButton(symbol: "sidebar.right", label: store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector",
                             identifier: "clue-map-inspector-toggle", enabled: store.currentConnection != nil) {
                 if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
                 else if let id = store.selectedConnectionID { store.editConnection(id) }
-            }.frame(width: 26, height: 26)
+                }.frame(width: 26, height: 26)
+            }
             Button { store.paste(at: store.visibleCenter) } label: { Image(systemName: "doc.on.clipboard") }
-                .buttonStyle(.borderless).help("Paste text, a link or an image").accessibilityLabel("Paste")
-            Button { chooseImages() } label: { Image(systemName: "photo.badge.plus") }
-                .buttonStyle(.borderless).help("Add images or videos").accessibilityLabel("Add media")
-            Button { store.createAndEditCard() } label: { Label("New Card", systemImage: "plus").font(.system(size: 12, weight: .medium)) }
-                .buttonStyle(.borderedProminent).tint(MapTheme.accent).help("New Card · ⌘N").fixedSize()
+                .buttonStyle(.borderless).help(store.mode == .notes ? "Paste as a new note" : "Paste text, a link or an image")
+                .accessibilityLabel(store.mode == .notes ? "Paste as a new note" : "Paste")
+            if store.mode == .whiteboard {
+                Button { chooseImages() } label: { Image(systemName: "photo.badge.plus") }
+                    .buttonStyle(.borderless).help("Add images or videos").accessibilityLabel("Add media")
+            }
+            Button { store.createAndEditCard() } label: { Label(store.mode == .notes ? "New Note" : "New Card", systemImage: "plus").font(.system(size: 12, weight: .medium)) }
+                .buttonStyle(.borderedProminent).tint(MapTheme.accent)
+                .help(store.mode == .notes ? "New Note · ⌘N" : "New Card · ⌘N").fixedSize()
+                .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
         }.padding(.horizontal, 16).frame(height: 76)
     }
 
@@ -149,7 +178,13 @@ struct MainView: View {
                     connect: { store.connect($0, from: $1, $2, to: $3) },
                     editCard: store.editCard, toggleDetails: store.toggleDetails, deleteSelection: store.deleteSelection,
                     paste: { store.paste(at: $0) }, dropFiles: { store.importImages($0, at: $1, into: $2) },
-                    viewportChanged: store.updateViewport, visibleCenterChanged: store.updateVisibleCenter,
+                    viewportChanged: { viewport in
+                        guard store.mode == .whiteboard, store.currentBoard?.id == board.id else { return }
+                        store.updateViewport(viewport)
+                    }, visibleCenterChanged: { point in
+                        guard store.mode == .whiteboard, store.currentBoard?.id == board.id else { return }
+                        store.updateVisibleCenter(point)
+                    },
                     newCard: { store.createAndEditCard(at: $0) }, connectFreely: store.connectFreely, editConnection: store.editConnection,
                     routeChanged: { store.setConnectionWaypoints($0, waypoints: $1, final: $2) },
                     freeRouteChanged: { store.setFreeConnectionWaypoints($0, waypoints: $1, final: $2) },
@@ -158,7 +193,8 @@ struct MainView: View {
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
                         openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews))
-                }, newConnectionType: store.newConnectionType)
+                }, newConnectionType: store.newConnectionType,
+                requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil)
             if board.cards.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))
@@ -172,14 +208,18 @@ struct MainView: View {
 
     private func statusBar(_ board: ClueBoard) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: "cursorarrow").font(.system(size: 9))
-            Text(store.selectedConnectionID != nil ? "Edit in the inspector · Delete to remove" :
+            Image(systemName: store.mode == .notes ? "doc.text" : "cursorarrow").font(.system(size: 9))
+            if store.mode == .notes { Text("\(notesCount) \(notesCount == 1 ? "note" : "notes")") }
+            else { Text(store.selectedConnectionID != nil ? "Edit in the inspector · Delete to remove" :
                  store.newConnectionType == .free ? "Click a card to edit · Drag a dot to connect" : "Click a card to edit · Connect dot to dot")
-                .lineLimit(1)
+                .lineLimit(1) }
             Spacer()
-            Text("⌘V Paste").padding(.trailing, 12)
-            Text("\(Int(board.viewport.magnification * 100))%").monospacedDigit()
+            Text(store.mode == .notes ? "⌘N New Note" : "⌘V Paste").padding(.trailing, 12)
+            if store.mode == .whiteboard { Text("\(Int(board.viewport.magnification * 100))%").monospacedDigit() }
         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 30)
+    }
+    private var notesCount: Int {
+        store.notesShowsAll ? store.workspace.boards.reduce(0) { $0 + $1.cards.count } : store.currentBoard?.cards.count ?? 0
     }
     private var saveText: String {
         switch store.saveStatus { case .loading: "Opening…"; case .saved: "Saved locally"; case .pending, .saving: "Saving…"; case .failed: "Save needs attention" }
