@@ -116,7 +116,9 @@ public actor WorkspaceRepository {
         }
         for board in document.boards {
             let cardIDs = board.cards.map(\.id)
-            guard Set(cardIDs).count == cardIDs.count else {
+            let frameIDs = board.frames.map(\.id)
+            let endpointIDs = cardIDs + frameIDs
+            guard Set(endpointIDs).count == endpointIDs.count else {
                 throw WorkspaceRepositoryError.invalidDocument("duplicate container identifiers")
             }
             guard board.viewport.origin.x.isFinite, board.viewport.origin.y.isFinite,
@@ -139,9 +141,18 @@ public actor WorkspaceRepository {
                     }
                 }
             }
+            for frame in board.frames {
+                guard frame.position.x.isFinite, frame.position.y.isFinite,
+                      frame.width.isFinite, frame.width > 0, frame.height.isFinite, frame.height > 0 else {
+                    throw WorkspaceRepositoryError.invalidDocument("invalid frame geometry")
+                }
+                guard frame.appearance.isValid else {
+                    throw WorkspaceRepositoryError.invalidDocument("invalid frame appearance")
+                }
+            }
             var connectionIDs = Set<UUID>()
             var pairs = Set<String>()
-            let availableCards = Set(cardIDs)
+            let availableCards = Set(endpointIDs)
             for connection in board.connections {
                 guard connection.type != .anchored || connection.hasBoundPorts else {
                     throw WorkspaceRepositoryError.invalidDocument("anchored connection has missing endpoint ports")

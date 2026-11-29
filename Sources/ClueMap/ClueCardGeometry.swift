@@ -51,6 +51,10 @@ enum ClueCardGeometry {
         }
     }
 
+    static func cornerRadius(in rectangle: CGRect, scale: CGFloat = 1) -> CGFloat {
+        max(0, min(MapTheme.cardCorner * scale, min(rectangle.width, rectangle.height) / 2))
+    }
+
     static func detailsRect(below shell: CGRect, height: CGFloat) -> CGRect {
         CGRect(x: shell.minX, y: shell.maxY + detailsGap, width: shell.width, height: height)
     }

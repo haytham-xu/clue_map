@@ -21,7 +21,7 @@ struct NotesModeMigrationTests {
         let repository = WorkspaceRepository(directoryURL: directory)
         try oldBytes.write(to: repository.documentURL)
         var migrated = try #require(try await repository.load())
-        #expect(migrated.schemaVersion == 9 && migrated.mode == .whiteboard)
+        #expect(migrated.schemaVersion == WorkspaceDocument.currentSchemaVersion && migrated.mode == .whiteboard)
         #expect(migrated.selectedBoardID == board.id && migrated.boards == [board])
         #expect(try Data(contentsOf: repository.documentURL) == oldBytes)
         migrated.mode = .notes

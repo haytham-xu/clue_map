@@ -30,10 +30,11 @@ struct CardEditor: View {
          checkpoint: ((ClueCard) -> Void)? = nil, namespace: String? = nil,
          synchronizationRevision: Int = 0, endEditing: (() -> Void)? = nil,
          folders: [ClueBoard] = [], location: NoteID? = nil,
-         folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil) {
+         folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil,
+         editorSave: ((NoteID, ClueCard, UUID, Bool, Set<CardGeometryField>) -> NoteID?)? = nil) {
         _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card,
             namespace: namespace ?? assets.directoryURL.absoluteString,
-            reportError: reportError, checkpoint: checkpoint, location: location, folderSave: folderSave, save: save))
+            reportError: reportError, checkpoint: checkpoint, location: location, folderSave: folderSave, editorSave: editorSave, save: save))
         self.assets = assets
         self.linkPreviews = linkPreviews
         closeAction = close
@@ -63,6 +64,9 @@ struct CardEditor: View {
         .onChange(of: session.destinationBoardID) { _, _ in
             scheduleCheckpoint()
         }
+        .onChange(of: session.geometryEdits) { _, _ in
+            if !session.geometryEdits.isEmpty { scheduleCheckpoint() }
+        }
         .onChange(of: synchronizationRevision) { _, _ in
             guard isNotes, ownsSession else { return }
             checkpointTask?.cancel()
@@ -90,11 +94,15 @@ struct CardEditor: View {
 
     private var editorBody: some View {
         VStack(spacing: 0) {
-            HSplitView {
-                editingColumn.frame(minWidth: isNotes ? 180 : 300, idealWidth: isNotes ? 330 : 590,
-                                    maxWidth: .infinity, maxHeight: .infinity)
-                livePreview
-                    .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+            HStack(spacing: 0) {
+                CardGeometryRail(session: session).frame(width: 128).frame(maxHeight: .infinity)
+                Divider()
+                HSplitView {
+                    editingColumn.frame(minWidth: isNotes ? 170 : 260, idealWidth: isNotes ? 330 : 500,
+                                        maxWidth: .infinity, maxHeight: .infinity)
+                    livePreview
+                        .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                }
             }
             .accessibilityIdentifier("clue-map-editor-split")
             editorFooter
@@ -140,11 +148,33 @@ struct CardEditor: View {
                     } else {
                         contentSection(title: "Details", subtitle: "Shown when added; collapsed by default", items: $session.draft.details, isDetails: true)
                     }
+                    referencesSection
                 }.padding(isNotes ? 12 : 20).frame(maxWidth: isNotes ? 860 : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .top)
             }
         }
         .accessibilityIdentifier("clue-map-editor-form")
+    }
+
+    private var referencesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Divider()
+            Label("References", systemImage: "text.book.closed")
+                .font(.system(size: isNotes ? 12 : 14, weight: .semibold))
+                .foregroundStyle(isNotes ? Color.secondary : Color.primary)
+            if isNotes {
+                GrowingNoteTextEditor(text: $session.draft.references, identifier: "clue-map-note-references-" + session.draft.id.uuidString)
+                    .frame(minHeight: 90).fixedSize(horizontal: false, vertical: true)
+                    .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
+            } else {
+                TextEditor(text: $session.draft.references).font(.system(size: 13)).scrollContentBackground(.hidden)
+                    .frame(minHeight: 100, maxHeight: 150).padding(6)
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
+                    .accessibilityIdentifier("clue-map-editor-references")
+            }
+        }.accessibilityIdentifier("clue-map-editor-references-section")
     }
 
     @ViewBuilder private var editorFooter: some View {

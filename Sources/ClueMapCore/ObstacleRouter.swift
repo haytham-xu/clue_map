@@ -12,15 +12,18 @@ public struct RoutingNode: Sendable {
         set { explicitAnchorRect = newValue }
     }
     public var additionalObstacles: [CGRect]
+    /// Hollow Frames are endpoints without blocking routes through their interior.
+    public var isObstacle: Bool
 
     public init(
         id: UUID, rect: CGRect, anchorRect: CGRect? = nil,
-        additionalObstacles: [CGRect] = []
+        additionalObstacles: [CGRect] = [], isObstacle: Bool = true
     ) {
         self.id = id
         self.rect = rect
         self.explicitAnchorRect = anchorRect
         self.additionalObstacles = additionalObstacles
+        self.isObstacle = isObstacle
     }
 }
 
@@ -137,10 +140,26 @@ public enum ObstacleRouter {
     /// rather than their centers or one of the four fixed midpoint handles.
     public static func floatingBoundaryPoints(from source: CGRect, to target: CGRect) -> [CGPoint] {
         let a = source.standardized, b = target.standardized
-        guard isFinite(a), isFinite(b), a.width > epsilon, a.height > epsilon,
-              b.width > epsilon, b.height > epsilon else { return [] }
+        guard isFinite(a), isFinite(b), a.width > 0, a.height > 0,
+              b.width > 0, b.height > 0 else { return [] }
         let sourceCenter = centre(a), targetCenter = centre(b)
         return [rayBoundaryPoint(a, toward: targetCenter), rayBoundaryPoint(b, toward: sourceCenter)]
+    }
+
+    /// Nested hollow endpoints face the actual outer boundary, rather than a
+    /// Frame center that can lie inside the Card being connected.
+    public static func floatingBoundaryPoints(from source: RoutingNode, to target: RoutingNode) -> [CGPoint] {
+        let a = source.anchorRect.standardized, b = target.anchorRect.standardized
+        guard isFinite(a), isFinite(b), a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return [] }
+        if !source.isObstacle, a.contains(centre(b)) {
+            let sourcePoint = hollowBoundaryPoint(a, toward: centre(b))
+            return [sourcePoint, rayBoundaryPoint(b, toward: sourcePoint)]
+        }
+        if !target.isObstacle, b.contains(centre(a)) {
+            let targetPoint = hollowBoundaryPoint(b, toward: centre(a))
+            return [rayBoundaryPoint(a, toward: targetPoint), targetPoint]
+        }
+        return floatingBoundaryPoints(from: a, to: b)
     }
 
     /// Anchored edges use the current chosen dot; free edges use floating
@@ -207,17 +226,17 @@ public enum ObstacleRouter {
         if source.id.uuidString > target.id.uuidString {
             return Array(canonicalFreeRoute(source: target, target: source, nodes: nodes, padding: padding).reversed())
         }
-        let direct = floatingBoundaryPoints(from: source.anchorRect, to: target.anchorRect)
+        let direct = floatingBoundaryPoints(from: source, to: target)
         guard direct.count == 2 else { return [] }
         // The center ray leaves its own convex shell and approaches the other
         // shell from outside. Every additional panel, including both endpoints'
         // expanded details, remains a real obstacle.
-        let intervening = nodes.flatMap { node in
+        let intervening = nodes.filter(\.isObstacle).flatMap { node in
             (node.id == source.id || node.id == target.id ? [] : [node.rect]) + node.additionalObstacles
         }
         if !intervening.contains(where: { segmentEntersInterior(direct[0], direct[1], $0.insetBy(dx: -padding, dy: -padding)) }),
-           !segmentEntersInterior(direct[0], direct[1], source.rect),
-           !segmentEntersInterior(direct[0], direct[1], target.rect) {
+           (!source.isObstacle || !segmentEntersInterior(direct[0], direct[1], source.rect)),
+           (!target.isObstacle || !segmentEntersInterior(direct[0], direct[1], target.rect)) {
             return direct
         }
         let sourcePreference = floatingPreference(source.anchorRect, toward: target.anchorRect)
@@ -252,6 +271,13 @@ public enum ObstacleRouter {
         let yScale = abs(dy) > epsilon ? rectangle.height / (2 * abs(dy)) : CGFloat.infinity
         let scale = min(xScale, yScale)
         return CGPoint(x: center.x + dx * scale, y: center.y + dy * scale)
+    }
+
+    private static func hollowBoundaryPoint(_ rectangle: CGRect, toward target: CGPoint) -> CGPoint {
+        let center = centre(rectangle)
+        return abs(target.x - center.x) <= epsilon && abs(target.y - center.y) <= epsilon
+            ? CGPoint(x: rectangle.maxX, y: rectangle.midY)
+            : rayBoundaryPoint(rectangle, toward: target)
     }
 
     /// General segment/rectangle clipping, including diagonal floating rays.
@@ -313,7 +339,7 @@ public enum ObstacleRouter {
             return Array(manualFreeRoute(source: target, target: source, nodes: nodes,
                 waypoints: Array(waypoints.reversed()), padding: padding).reversed())
         }
-        let actualObstacles = nodes.flatMap { [$0.rect] + $0.additionalObstacles }
+        let actualObstacles = nodes.filter(\.isObstacle).flatMap { [$0.rect] + $0.additionalObstacles }
         let visibleGuides = waypoints.filter { $0.x.isFinite && $0.y.isFinite }
             .map { CGPoint(x: $0.x, y: $0.y) }.filter { point in !actualObstacles.contains { inside(point, $0) } }
         for clearance in padding > epsilon ? [padding, 0] : [0] {
@@ -328,7 +354,7 @@ public enum ObstacleRouter {
                 toward: CGRect(x: firstGuide.x - 1, y: firstGuide.y - 1, width: 2, height: 2))
             let targetPreference = floatingPreference(target.anchorRect,
                 toward: CGRect(x: lastGuide.x - 1, y: lastGuide.y - 1, width: 2, height: 2))
-            let directObstacles = nodes.flatMap { node in
+            let directObstacles = nodes.filter(\.isObstacle).flatMap { node in
                 let rectangle = node.id == source.id || node.id == target.id
                     ? node.rect : node.rect.insetBy(dx: -clearance, dy: -clearance)
                 return [rectangle] + node.additionalObstacles.map { $0.insetBy(dx: -clearance, dy: -clearance) }
@@ -366,7 +392,7 @@ public enum ObstacleRouter {
         }
         let sourcePreference = Preference(side: Side(sourcePort), fraction: 0.5, isFixed: true)
         let targetPreference = Preference(side: Side(targetPort), fraction: 0.5, isFixed: true)
-        let actualObstacles = nodes.flatMap { [$0.rect] + $0.additionalObstacles }
+        let actualObstacles = nodes.filter(\.isObstacle).flatMap { [$0.rect] + $0.additionalObstacles }
         let visibleGuides = waypoints.filter { $0.x.isFinite && $0.y.isFinite }.map { CGPoint(x: $0.x, y: $0.y) }
             .filter { point in !actualObstacles.contains { inside(point, $0) } }
         for clearance in padding > epsilon ? [padding, 0] : [0] {
@@ -395,7 +421,7 @@ public enum ObstacleRouter {
         source: RoutingNode, target: RoutingNode, nodes: [RoutingNode],
         sourcePreference: Preference, targetPreference: Preference, clearance: CGFloat
     ) -> [CGPoint]? {
-        let obstacles = nodes.flatMap { [$0.rect] + $0.additionalObstacles }
+        let obstacles = nodes.filter(\.isObstacle).flatMap { [$0.rect] + $0.additionalObstacles }
             .map { $0.insetBy(dx: -clearance, dy: -clearance) }
         guard obstacles.allSatisfy(isFinite) else { return nil }
         let starts = ports(node: source, nodes: nodes, preference: sourcePreference, clearance: clearance)
@@ -485,7 +511,7 @@ public enum ObstacleRouter {
     private static func ports(
         node: RoutingNode, nodes: [RoutingNode], preference: Preference, clearance: CGFloat
     ) -> [Port] {
-        let otherObstacles = nodes.flatMap { other in
+        let otherObstacles = nodes.filter(\.isObstacle).flatMap { other in
             (other.id == node.id ? [] : [other.rect]) + other.additionalObstacles
         }.map { $0.insetBy(dx: -clearance, dy: -clearance) }
         let orderedSides = preference.isFixed ? [preference.side]
@@ -632,13 +658,13 @@ public enum ObstacleRouter {
             return lhs.rect.minY < rhs.rect.minY
         }.compactMap { node in
             let rect = node.rect.standardized
-            guard isFinite(rect), rect.width > epsilon, rect.height > epsilon, seen.insert(node.id).inserted else { return nil }
+            guard isFinite(rect), rect.width > 0, rect.height > 0, seen.insert(node.id).inserted else { return nil }
             let anchorRect = node.anchorRect.standardized
-            guard isFinite(anchorRect), anchorRect.width > epsilon, anchorRect.height > epsilon else { return nil }
+            guard isFinite(anchorRect), anchorRect.width > 0, anchorRect.height > 0 else { return nil }
             let additional = node.additionalObstacles.map(\.standardized).filter {
                 isFinite($0) && $0.width > epsilon && $0.height > epsilon
             }
-            return RoutingNode(id: node.id, rect: rect, anchorRect: anchorRect, additionalObstacles: additional)
+            return RoutingNode(id: node.id, rect: rect, anchorRect: anchorRect, additionalObstacles: additional, isObstacle: node.isObstacle)
         }
     }
 

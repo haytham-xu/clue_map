@@ -53,7 +53,7 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
 
 public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public static let defaultWidth: Double = 320
-    public static let widthRange: ClosedRange<Double> = 160...1200
+    public static let widthRange: ClosedRange<Double> = Double.leastNormalMagnitude...1200
     public static let heightRange: ClosedRange<Double> = 44...1600
 
     public var id: UUID
@@ -65,12 +65,14 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public var width: Double
     /// Nil preserves natural content sizing; a drag sets an explicit shell size.
     public var height: Double?
+    /// Source notes are edited separately and never appear on the canvas shell.
+    public var references: String
 
     public init(
         id: UUID = UUID(), header: String, content: [ContentBlock] = [],
         details: [ContentBlock] = [], position: MapPoint = MapPoint(),
         isDetailsExpanded: Bool = false, width: Double = ClueCard.defaultWidth,
-        height: Double? = nil
+        height: Double? = nil, references: String = ""
     ) {
         self.id = id
         self.header = header
@@ -80,10 +82,11 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         self.isDetailsExpanded = isDetailsExpanded
         self.width = width
         self.height = height
+        self.references = references
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, header, content, details, position, isDetailsExpanded, width, height
+        case id, header, content, details, position, isDetailsExpanded, width, height, references
     }
 
     public init(from decoder: Decoder) throws {
@@ -96,7 +99,14 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         isDetailsExpanded = try values.decode(Bool.self, forKey: .isDetailsExpanded)
         width = try values.decode(Double.self, forKey: .width)
         height = try values.decodeIfPresent(Double.self, forKey: .height)
+        references = try values.decodeIfPresent(String.self, forKey: .references) ?? ""
     }
+}
+
+/// Fields explicitly changed by an editor. This patch state is never persisted
+/// on a Card and prevents a closing draft from replacing newer canvas geometry.
+public enum CardGeometryField: String, Hashable, Sendable {
+    case width, height, x, y
 }
 
 public enum ConnectionStyle: String, Codable, CaseIterable, Sendable {
@@ -190,6 +200,32 @@ public struct ConnectionAppearance: Codable, Equatable, Sendable {
     public var dashLengths: [Double] {
         let scale = max(1, width / Self.standard.width)
         return pattern.dashLengths.map { $0 * scale }
+    }
+}
+
+/// A hollow classification rectangle. Its bounds can anchor connections but
+/// its interior remains open to cards, pointer events and routed lines.
+public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
+    public static let defaultWidth: Double = 640
+    public static let defaultHeight: Double = 400
+    public static let defaultAppearance = ConnectionAppearance(width: 1.5, opacity: 0.65, pattern: .dashed)
+
+    public var id: UUID
+    public var title: String
+    public var position: MapPoint
+    public var width: Double
+    public var height: Double
+    public var appearance: ConnectionAppearance
+
+    public init(id: UUID = UUID(), title: String = "Frame", position: MapPoint = MapPoint(),
+                width: Double = ClueFrame.defaultWidth, height: Double = ClueFrame.defaultHeight,
+                appearance: ConnectionAppearance = ClueFrame.defaultAppearance) {
+        self.id = id
+        self.title = title
+        self.position = position
+        self.width = width
+        self.height = height
+        self.appearance = appearance
     }
 }
 
@@ -294,16 +330,34 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
     public var cards: [ClueCard]
     public var connections: [Connection]
     public var viewport: CanvasViewport
+    public var references: String
+    public var frames: [ClueFrame]
 
     public init(
         id: UUID = UUID(), name: String, cards: [ClueCard] = [],
-        connections: [Connection] = [], viewport: CanvasViewport = CanvasViewport()
+        connections: [Connection] = [], viewport: CanvasViewport = CanvasViewport(),
+        references: String = "", frames: [ClueFrame] = []
     ) {
         self.id = id
         self.name = name
         self.cards = cards
         self.connections = connections
         self.viewport = viewport
+        self.references = references
+        self.frames = frames
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, cards, connections, viewport, references, frames }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        cards = try values.decode([ClueCard].self, forKey: .cards)
+        connections = try values.decode([Connection].self, forKey: .connections)
+        viewport = try values.decode(CanvasViewport.self, forKey: .viewport)
+        references = try values.decodeIfPresent(String.self, forKey: .references) ?? ""
+        frames = try values.decodeIfPresent([ClueFrame].self, forKey: .frames) ?? []
     }
 }
 
@@ -311,12 +365,12 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
     case whiteboard, notes
 
     public var displayName: String {
-        switch self { case .whiteboard: "Whiteboard"; case .notes: "Notes" }
+        switch self { case .whiteboard: "Canvas"; case .notes: "Notes" }
     }
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 9
+    public static let currentSchemaVersion = 10
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

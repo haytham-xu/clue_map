@@ -3,11 +3,10 @@ import ClueMapCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-struct BoardRenameRequest: Identifiable { let id: UUID; let name: String }
-
 struct MainView: View {
     @ObservedObject var store: AppStore
-    @State private var renameRequest: BoardRenameRequest?
+    @State private var renameBoardID: UUID?
+    @State private var renameDraft = ""
 
     var body: some View {
         HStack(spacing: 0) {
@@ -28,7 +27,13 @@ struct MainView: View {
                     Spacer()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store.mode == .whiteboard, store.isConnectionInspectorVisible, store.currentConnection != nil {
+            if store.mode == .whiteboard, store.isReferencesInspectorVisible {
+                Divider()
+                ReferencesInspector(store: store).frame(width: 340)
+            } else if store.mode == .whiteboard, store.isFrameInspectorVisible, store.currentFrame != nil {
+                Divider()
+                FrameInspector(store: store).frame(width: 310)
+            } else if store.mode == .whiteboard, store.isConnectionInspectorVisible, store.currentConnection != nil {
                 Divider()
                 ConnectionInspector(store: store).frame(width: 310)
             }
@@ -37,14 +42,14 @@ struct MainView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.16), value: store.isSidebarCollapsed)
         .animation(.easeInOut(duration: 0.16), value: store.isConnectionInspectorVisible)
+        .onChange(of: store.isSidebarCollapsed) { _, collapsed in if collapsed { commitBoardRename() } }
+        .onChange(of: store.mode) { _, _ in commitBoardRename() }
+        .onChange(of: store.workspace.selectedBoardID) { _, current in if renameBoardID != current { commitBoardRename() } }
         .background(CardEditorPresenter(store: store))
         .onChange(of: store.editor?.reference) { previous, current in
             if previous != current, let previous {
                 CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous))
             }
-        }
-        .sheet(item: $renameRequest) { request in
-            BoardNameSheet(name: request.name) { store.renameBoard(request.id, name: $0) }
         }
         .alert("Unable to complete the action", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK", role: .cancel) { store.errorMessage = nil }
@@ -67,7 +72,7 @@ struct MainView: View {
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
             HStack(spacing: 4) {
-                modeButton(.whiteboard, title: "Whiteboard", symbol: "rectangle.3.group")
+                modeButton(.whiteboard, title: "Canvas", symbol: "rectangle.3.group")
                 modeButton(.notes, title: "Notes", symbol: "doc.text")
             }.padding(.horizontal, store.isSidebarCollapsed ? 2 : 10).padding(.bottom, 20)
             if store.mode == .notes {
@@ -98,7 +103,16 @@ struct MainView: View {
             ScrollView {
                 VStack(spacing: 5) {
                     ForEach(store.workspace.boards) { board in
-                        Button { store.selectBoard(board.id) } label: {
+                        if renameBoardID == board.id, !store.isSidebarCollapsed {
+                            HStack(spacing: 8) {
+                                Image(systemName: store.mode == .notes ? "folder" : "rectangle.3.group").font(.system(size: 13)).frame(width: 20)
+                                InlineBoardNameField(text: Binding(get: { renameDraft }, set: { renameDraft = $0; store.stageBoardRename(board.id, name: $0) }),
+                                    identifier: "clue-map-board-rename-" + board.id.uuidString,
+                                    commit: commitBoardRename, cancel: { renameBoardID = nil; store.cancelPendingBoardRename() })
+                            }.padding(.horizontal, 10).frame(height: 38)
+                                .background(MapTheme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        } else {
+                        ZStack {
                             HStack(spacing: 9) {
                                 Image(systemName: store.mode == .notes ? "folder" : "rectangle.3.group").font(.system(size: 14)).frame(width: 20)
                                 if !store.isSidebarCollapsed {
@@ -110,9 +124,11 @@ struct MainView: View {
                                 .frame(maxWidth: .infinity).contentShape(Rectangle())
                                 .background(boardIsSelected(board.id) ? MapTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                                 .foregroundStyle(boardIsSelected(board.id) ? MapTheme.accent : Color.primary.opacity(0.8))
-                        }.buttonStyle(.plain).help(board.name).accessibilityLabel(board.name)
-                            .accessibilityIdentifier("clue-map-board-\(board.id.uuidString)")
-                            .contextMenu { Button("Rename…") { renameRequest = BoardRenameRequest(id: board.id, name: board.name) } }
+                                .allowsHitTesting(false)
+                            SidebarBoardHitTarget(label: board.name, identifier: "clue-map-board-" + board.id.uuidString) { beginBoardRename(board.id) }
+                        }.frame(height: 38).help(board.name)
+                            .contextMenu { Button("Rename") { beginBoardRename(board.id, expand: true) } }
+                        }
                     }
                 }.padding(.horizontal, 10)
             }
@@ -135,6 +151,18 @@ struct MainView: View {
         Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 22, weight: .medium))
             .foregroundStyle(MapTheme.accent).frame(width: 28, height: 30)
     }
+    private func beginBoardRename(_ id: UUID, expand: Bool = false) {
+        commitBoardRename()
+        store.selectBoard(id)
+        if expand { store.isSidebarCollapsed = false }
+        guard !store.isSidebarCollapsed, let board = store.currentBoard else { return }
+        renameDraft = board.name; renameBoardID = id
+        store.stageBoardRename(id, name: board.name)
+    }
+    private func commitBoardRename() {
+        guard renameBoardID != nil else { return }
+        renameBoardID = nil; store.commitPendingBoardRename()
+    }
     private func modeButton(_ mode: WorkspaceMode, title: String, symbol: String) -> some View {
         SidebarModeButton(title: title, symbol: symbol, collapsed: store.isSidebarCollapsed,
                           selected: store.mode == mode, enabled: store.isReady,
@@ -154,17 +182,30 @@ struct MainView: View {
     }
 
     private func toolbar(_ board: ClueBoard) -> some View {
+        GeometryReader { proxy in
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name).font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
-                        "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
+                        "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.frames.count) \(board.frames.count == 1 ? "frame" : "frames") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
             if store.mode == .whiteboard {
-                PanelIconButton(symbol: "sidebar.right", label: store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector",
-                            identifier: "clue-map-inspector-toggle", enabled: store.currentConnection != nil) {
-                if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
+                Button { commitBoardRename(); store.toggleReferencesInspector() } label: { Label("References", systemImage: "text.book.closed") }
+                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: proxy.size.width > 760))
+                    .buttonStyle(.borderless).help("References").accessibilityLabel("References")
+                    .accessibilityIdentifier("clue-map-references-toggle")
+                Button { commitBoardRename(); _ = store.createFrame() } label: { Label("Frame", systemImage: "rectangle.dashed") }
+                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: proxy.size.width > 760))
+                    .buttonStyle(.borderless).help("New Frame").accessibilityLabel("New Frame")
+                    .accessibilityIdentifier("clue-map-new-frame")
+                PanelIconButton(symbol: "sidebar.right", label: store.currentFrame != nil
+                                ? (store.isFrameInspectorVisible ? "Hide frame inspector" : "Show frame inspector")
+                                : (store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector"),
+                            identifier: "clue-map-inspector-toggle", enabled: store.currentConnection != nil || store.currentFrame != nil) {
+                if store.isFrameInspectorVisible { store.closeFrameInspector() }
+                else if let id = store.selectedFrameID { store.editFrame(id) }
+                else if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
                 else if let id = store.selectedConnectionID { store.editConnection(id) }
                 }.frame(width: 26, height: 26)
             }
@@ -180,6 +221,7 @@ struct MainView: View {
                 .help(store.mode == .notes ? "New Note · ⌘N" : "New Card · ⌘N").fixedSize()
                 .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
         }.padding(.horizontal, 16).frame(height: 76)
+        }.frame(height: 76)
     }
 
     private func canvas(_ board: ClueBoard) -> some View {
@@ -200,14 +242,19 @@ struct MainView: View {
                     newCard: { store.createAndEditCard(at: $0) }, connectFreely: store.connectFreely, editConnection: store.editConnection,
                     routeChanged: { store.setConnectionWaypoints($0, waypoints: $1, final: $2) },
                     freeRouteChanged: { store.setFreeConnectionWaypoints($0, waypoints: $1, final: $2) },
-                    resizeCard: { store.resizeCard($0, width: $1, height: $2, final: $3) }),
+                    resizeCard: { store.resizeCard($0, width: $1, height: $2, final: $3) },
+                    selectFrame: store.selectFrame,
+                    moveFrame: { if store.currentBoard?.id == board.id { store.moveFrame($0, to: $1, final: $2) } },
+                    resizeFrame: { if store.currentBoard?.id == board.id { store.resizeFrame($0, width: $1, height: $2, final: $3) } },
+                    editFrame: store.editFrame, newFrame: { _ = store.createFrame(at: $0) }),
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
                         openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews))
                 }, newConnectionType: store.newConnectionType,
-                requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil)
-            if board.cards.isEmpty {
+                requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil,
+                selectedFrameID: store.selectedFrameID)
+            if board.cards.isEmpty && board.frames.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))
                     Text("Start with a clue").font(.system(size: 20, weight: .medium))
@@ -223,7 +270,7 @@ struct MainView: View {
             Image(systemName: store.mode == .notes ? "doc.text" : "cursorarrow").font(.system(size: 9))
             if store.mode == .notes { Text("\(notesCount) \(notesCount == 1 ? "note" : "notes")") }
             else { Text(store.selectedConnectionID != nil ? "Edit in the inspector · Delete to remove" :
-                 store.newConnectionType == .free ? "Click a card to edit · Drag a dot to connect" : "Click a card to edit · Connect dot to dot")
+                 store.newConnectionType == .free ? "Double-click to edit · Drag a dot to connect" : "Double-click to edit · Connect dot to dot")
                 .lineLimit(1) }
             Spacer()
             Text(store.mode == .notes ? "⌘N New Note" : "⌘V Paste").padding(.trailing, 12)
@@ -244,6 +291,16 @@ struct MainView: View {
         panel.allowedContentTypes = [.image, .movie]; panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         store.importMedia(panel.urls)
+    }
+}
+
+private struct CanvasToolbarLabelStyle: LabelStyle {
+    let showsTitle: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 5) {
+            configuration.icon
+            if showsTitle { configuration.title.font(.system(size: 11, weight: .medium)) }
+        }
     }
 }
 
@@ -297,10 +354,10 @@ struct SidebarModeButton: NSViewRepresentable {
         context.coordinator.action = action
         button.title = collapsed ? "" : title
         button.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?.withSymbolConfiguration(
-            NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
-        button.imagePosition = collapsed ? .imageOnly : .imageLeading
-        button.alignment = collapsed ? .center : .left
+        button.image = collapsed ? NSImage(systemSymbolName: symbol, accessibilityDescription: title)?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 14, weight: .regular)) : nil
+        button.imagePosition = collapsed ? .imageOnly : .noImage
+        button.alignment = .center
         button.contentTintColor = selected ? NSColor(MapTheme.accent) : .labelColor
         button.isEnabled = enabled
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
@@ -326,22 +383,4 @@ private struct SidebarMaterial: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: NSVisualEffectView, context: Context) {}
-}
-
-private struct BoardNameSheet: View {
-    @Environment(\.dismiss) var dismiss
-    @State var name: String
-    @FocusState private var focused: Bool
-    let save: (String) -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("Board name").font(.headline)
-            TextField("For example, Project A", text: $name).textFieldStyle(.roundedBorder).focused($focused)
-            HStack {
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save(name); dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).tint(MapTheme.accent)
-            }
-        }.padding(24).frame(width: 360).onAppear { focused = true }
-    }
 }

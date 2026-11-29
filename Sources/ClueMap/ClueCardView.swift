@@ -32,6 +32,7 @@ struct ClueCardView: View {
     private var detailsBlocks: [ContentBlock] { ClueCardGeometry.visibleBlocks(card.details) }
     private var hasHeader: Bool { ClueCardGeometry.hasHeader(card) }
     private var hasDetails: Bool { ClueCardGeometry.hasDetails(card) }
+    private var cornerRadius: CGFloat { min(MapTheme.cardCorner, max(0, CGFloat(card.width) / 2)) * scale }
     private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
     private var manualHeight: CGFloat? { card.height.map { max(CGFloat($0), ClueCardGeometry.minimumHeight(card)) * scale } }
     private var contentPadding: CGFloat { (mediaOnly ? MapTheme.imageCardPadding : MapTheme.cardPadding) * scale }
@@ -79,9 +80,9 @@ struct ClueCardView: View {
         .frame(width: CGFloat(card.width) * scale, height: manualHeight, alignment: .top)
         .frame(minHeight: ClueCardGeometry.minimumShellHeight * scale)
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale)
+            RoundedRectangle(cornerRadius: cornerRadius)
                 .strokeBorder(selected ? MapTheme.accent.opacity(0.85) : Color.primary.opacity(0.11),
                               lineWidth: (selected ? 1.5 : (mediaOnly ? 0.5 : 0.8)) * scale)
         }
@@ -114,9 +115,9 @@ struct ClueCardView: View {
         .padding(MapTheme.cardPadding * scale)
         .frame(width: CGFloat(card.width) * scale, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
-        .clipShape(RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay {
-            RoundedRectangle(cornerRadius: MapTheme.cardCorner * scale)
+            RoundedRectangle(cornerRadius: cornerRadius)
                 .strokeBorder(selected ? MapTheme.accent.opacity(0.85) : Color.primary.opacity(0.11), lineWidth: (selected ? 1.5 : 0.8) * scale)
         }
         .shadow(color: .black.opacity(0.065), radius: 7 * scale, x: 0, y: 3 * scale)

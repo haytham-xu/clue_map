@@ -95,7 +95,7 @@ extension ObstacleRouter {
         connections: [Connection], nodes: [RoutingNode], padding: CGFloat = 12
     ) -> [UUID: ConnectionPath] {
         let scaffolds = routes(connections: connections, nodes: nodes, padding: padding)
-        let obstacles = nodes.flatMap { [$0.rect] + $0.additionalObstacles }.compactMap { rectangle -> CGRect? in
+        let obstacles = nodes.filter(\.isObstacle).flatMap { [$0.rect] + $0.additionalObstacles }.compactMap { rectangle -> CGRect? in
             let r = rectangle.standardized
             guard r.minX.isFinite, r.minY.isFinite, r.maxX.isFinite, r.maxY.isFinite, r.width > 0, r.height > 0 else { return nil }
             return r

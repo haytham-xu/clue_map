@@ -20,10 +20,13 @@ final class AppStore: ObservableObject {
     @Published private(set) var saveStatus: SaveStatus = .loading
     @Published var selectedCardID: UUID?
     @Published var selectedConnectionID: UUID?
+    @Published var selectedFrameID: UUID?
     @Published var newConnectionStyle: ConnectionStyle = .polyline
     @Published var newConnectionType: ConnectionType = .free
     @Published var isSidebarCollapsed = false
     @Published var isConnectionInspectorVisible = false
+    @Published var isFrameInspectorVisible = false
+    @Published var isReferencesInspectorVisible = false
     @Published var editor: EditorRequest?
     @Published var errorMessage: String?
     @Published private(set) var isReady = false
@@ -60,10 +63,23 @@ final class AppStore: ObservableObject {
         let header: String
         let content: [ContentBlock]
         let details: [ContentBlock]
-        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details }
-        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details }
+        let references: String
+        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details; references = card.references }
+        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details; card.references = references }
     }
     private var noteEditOrigins: [NoteID: NoteContent] = [:]
+    private struct GeometryOrigin { var card: ClueCard; var fields: Set<CardGeometryField> }
+    private var noteGeometryOrigins: [NoteID: GeometryOrigin] = [:]
+    private var boardReferenceOrigins: [UUID: String] = [:]
+    private enum ReferenceDestination: Equatable { case board(UUID), card(NoteID) }
+    private var referenceDestination: ReferenceDestination?
+    private var pendingBoardRename: (id: UUID, name: String)?
+    private struct FrameOrigin { let boardID: UUID; let frame: ClueFrame }
+    private var frameDragOrigins: [UUID: FrameOrigin] = [:]
+    private var frameResizeOrigins: [UUID: FrameOrigin] = [:]
+    private var frameEditOrigin: FrameOrigin?
+    private var frameEditTask: Task<Void, Never>?
+    private var frameGestureActive = false
     private var notesUndoBoardID: UUID?
     private var noteRedirects: [NoteID: NoteID] = [:]
     private var retiredNoteReferences = Set<NoteID>()
@@ -112,6 +128,15 @@ final class AppStore: ObservableObject {
 
     var currentConnection: Connection? {
         currentBoard?.connections.first { $0.id == selectedConnectionID }
+    }
+    var currentFrame: ClueFrame? { currentBoard?.frames.first { $0.id == selectedFrameID } }
+    func endpointName(_ id: UUID) -> String {
+        if let card = currentBoard?.cards.first(where: { $0.id == id }) {
+            let title = card.header.trimmingCharacters(in: .whitespacesAndNewlines)
+            return title.isEmpty ? "Untitled note" : title
+        }
+        let title = currentBoard?.frames.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return title.isEmpty ? "Frame" : title
     }
 
     var mode: WorkspaceMode { workspace.mode }
@@ -169,6 +194,7 @@ final class AppStore: ObservableObject {
 
     func createBoard(name: String = "New Board") {
         guard !loadFailed, !isClosing else { return }
+        commitPendingBoardRename()
         checkpointNoteNavigation()
         if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
@@ -185,6 +211,7 @@ final class AppStore: ObservableObject {
 
     func selectBoard(_ id: UUID) {
         guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
+        commitPendingBoardRename()
         checkpointNoteNavigation()
         if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
@@ -203,7 +230,14 @@ final class AppStore: ObservableObject {
     func renameBoard(_ id: UUID, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        finishReferencesEditing()
         mutateBoard(id: id, action: "Rename board") { $0.name = trimmed }
+    }
+    func stageBoardRename(_ id: UUID, name: String) { pendingBoardRename = (id, name) }
+    func cancelPendingBoardRename() { pendingBoardRename = nil }
+    func commitPendingBoardRename() {
+        guard let pending = pendingBoardRename else { return }
+        pendingBoardRename = nil; renameBoard(pending.id, name: pending.name)
     }
 
     @discardableResult
@@ -228,29 +262,36 @@ final class AppStore: ObservableObject {
     }
 
     func selectCard(_ id: UUID?) {
+        endFrameEdit()
         endConnectionEdit()
         selectedCardID = id
         selectedConnectionID = nil
+        selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
     }
 
     func selectConnection(_ id: UUID?) {
+        endFrameEdit(); finishReferencesEditing()
         if selectedConnectionID != id { endConnectionEdit() }
         selectedConnectionID = id
         selectedCardID = nil
+        selectedFrameID = nil; isFrameInspectorVisible = false; isReferencesInspectorVisible = false
         isConnectionInspectorVisible = id != nil
     }
 
     func clearSelection() {
+        endFrameEdit()
         endConnectionEdit()
         selectedCardID = nil
         selectedConnectionID = nil
+        selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
     }
 
     func editCard(_ id: UUID) {
         guard !isClosing, let board = currentBoard, let card = board.cards.first(where: { $0.id == id }) else { return }
         if mode == .notes { selectNote(NoteID(boardID: board.id, cardID: id)); return }
+        selectCard(id)
         editor = EditorRequest(id: id, boardID: board.id, card: card)
     }
 
@@ -283,6 +324,9 @@ final class AppStore: ObservableObject {
         guard isReady, !loadFailed, !isClosing else { return }
         canvasFocusNote = nil
         guard workspace.mode != mode else { return }
+        commitPendingBoardRename()
+        endFrameEdit(); finishReferencesEditing()
+        isReferencesInspectorVisible = false; isFrameInspectorVisible = false; selectedFrameID = nil
         checkpointNoteNavigation()
         if self.mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
@@ -339,11 +383,14 @@ final class AppStore: ObservableObject {
 
     func finishNoteEditing(_ original: NoteID) {
         let reference = resolveNoteReference(original)
-        guard let original = noteEditOrigins.removeValue(forKey: reference),
-              var before = workspace.boards.first(where: { $0.id == reference.boardID }),
-              let index = before.cards.firstIndex(where: { $0.id == reference.cardID }),
-              NoteContent(before.cards[index]) != original else { return }
-        original.apply(to: &before.cards[index])
+        let originalContent = noteEditOrigins.removeValue(forKey: reference)
+        let originalGeometry = noteGeometryOrigins.removeValue(forKey: reference)
+        guard var before = workspace.boards.first(where: { $0.id == reference.boardID }),
+              let index = before.cards.firstIndex(where: { $0.id == reference.cardID }) else { return }
+        let current = before.cards[index]
+        if let originalContent { originalContent.apply(to: &before.cards[index]) }
+        if let originalGeometry { applyGeometry(from: originalGeometry.card, fields: originalGeometry.fields, to: &before.cards[index]) }
+        guard before.cards[index] != current else { return }
         notesUndoBoardID = reference.boardID
         registerUndo(before: before, action: "Edit note")
     }
@@ -397,9 +444,10 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func saveEditorDraft(_ original: NoteID, draft: ClueCard, destinationBoardID: UUID, final: Bool) -> NoteID? {
+    func saveEditorDraft(_ original: NoteID, draft: ClueCard, destinationBoardID: UUID, final: Bool, geometryEdits: Set<CardGeometryField> = []) -> NoteID? {
         let reference = resolveNoteReference(original)
         guard !loadFailed, draft.id == reference.cardID, card(for: reference) != nil else { return nil }
+        if !geometryEdits.isEmpty { saveEditorGeometry(reference, draft: draft, fields: geometryEdits) }
         let changingFolder = destinationBoardID != reference.boardID
         let followsEditor = editor.map { resolveNoteReference($0.reference) == reference } == true
             || (mode == .notes && selectedNote.map(resolveNoteReference) == reference)
@@ -432,7 +480,7 @@ final class AppStore: ObservableObject {
             errorMessage = "The selected folder is no longer available. Your content remains in its original folder."
             return nil
         }
-        guard !destination.cards.contains(where: { $0.id == reference.cardID }) else {
+        guard !destination.cards.contains(where: { $0.id == reference.cardID }), !destination.frames.contains(where: { $0.id == reference.cardID }) else {
             errorMessage = "That folder already contains a card with the same identity. Your content remains in its original folder."
             return nil
         }
@@ -455,7 +503,8 @@ final class AppStore: ObservableObject {
               let sourceIndex = workspace.boards.firstIndex(where: { $0.id == reference.boardID }),
               let targetIndex = workspace.boards.firstIndex(where: { $0.id == delta.destinationBoardID }),
               let cardIndex = workspace.boards[sourceIndex].cards.firstIndex(where: { $0.id == reference.cardID }) else { return nil }
-        guard !workspace.boards[targetIndex].cards.contains(where: { $0.id == reference.cardID }) else {
+        guard !workspace.boards[targetIndex].cards.contains(where: { $0.id == reference.cardID }),
+              !workspace.boards[targetIndex].frames.contains(where: { $0.id == reference.cardID }) else {
             errorMessage = "The card cannot change folders because its identity is already in the destination."
             return nil
         }
@@ -477,7 +526,7 @@ final class AppStore: ObservableObject {
         })
         source.connections.removeAll { $0.a == moved.id || $0.b == moved.id }
         target.cards.insert(moved, at: min(max(0, delta.insertionIndex), target.cards.count))
-        let cards = Set(target.cards.map(\.id))
+        let cards = Set(target.cards.map(\.id) + target.frames.map(\.id))
         let restoredEdges = delta.restoredConnections.sorted {
             (delta.restoredConnectionIndices[$0.id] ?? Int.max) < (delta.restoredConnectionIndices[$1.id] ?? Int.max)
         }
@@ -551,7 +600,7 @@ final class AppStore: ObservableObject {
         if mode == .notes || !noteEditOrigins.isEmpty {
             CardDraftSession.checkpointAllOpenSessions(namespacePrefix: assets.directoryURL.absoluteString + "#")
         }
-        for reference in Array(noteEditOrigins.keys) { finishNoteEditing(reference) }
+        for reference in Set(noteEditOrigins.keys).union(noteGeometryOrigins.keys) { finishNoteEditing(reference) }
     }
 
     private func closeFloatingEditor() {
@@ -592,7 +641,11 @@ final class AppStore: ObservableObject {
         guard let boardID = currentBoard?.id,
               let boardIndex = workspace.boards.firstIndex(where: { $0.id == boardID }),
               let cardIndex = workspace.boards[boardIndex].cards.firstIndex(where: { $0.id == id }) else { return }
-        if dragOrigins[id] == nil { dragOrigins[id] = workspace.boards[boardIndex].cards[cardIndex].position }
+        if dragOrigins[id] == nil {
+            let reference = NoteID(boardID: boardID, cardID: id)
+            if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
+            dragOrigins[id] = workspace.boards[boardIndex].cards[cardIndex].position
+        }
         workspace.boards[boardIndex].cards[cardIndex].position = point
         if final {
             if let origin = dragOrigins.removeValue(forKey: id), origin != point {
@@ -600,6 +653,7 @@ final class AppStore: ObservableObject {
                 before.cards[cardIndex].position = origin
                 registerUndo(before: before, action: "Move card")
             }
+            CardDraftSession.synchronizeClosingGeometry(card: workspace.boards[boardIndex].cards[cardIndex], fields: [.x, .y], namespace: noteNamespace(for: NoteID(boardID: boardID, cardID: id)))
             scheduleSave()
         }
     }
@@ -615,12 +669,14 @@ final class AppStore: ObservableObject {
     func resizeCard(_ id: UUID, width: Double, height: Double?, final: Bool) {
         let owner = currentBoard?.cards.contains(where: { $0.id == id }) == true
             ? currentBoard : workspace.boards.first(where: { $0.cards.contains { $0.id == id } })
-        guard width.isFinite, height?.isFinite ?? true,
+        guard width.isFinite, width > 0, height?.isFinite ?? true,
               let owner,
               let boardIndex = workspace.boards.firstIndex(where: { $0.id == owner.id }),
               let cardIndex = workspace.boards[boardIndex].cards.firstIndex(where: { $0.id == id }) else { return }
         let card = workspace.boards[boardIndex].cards[cardIndex]
         if resizeOrigins[id] == nil {
+            let reference = NoteID(boardID: owner.id, cardID: id)
+            if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
             resizeOrigins[id] = CardResizeOrigin(boardID: owner.id, width: card.width, height: card.height)
         }
         workspace.boards[boardIndex].cards[cardIndex].width = min(ClueCard.widthRange.upperBound, max(ClueCard.widthRange.lowerBound, width))
@@ -635,6 +691,8 @@ final class AppStore: ObservableObject {
                 before.cards[cardIndex].height = origin.height
                 registerUndo(before: before, action: "Resize card")
             }
+            let reference = NoteID(boardID: owner.id, cardID: id)
+            CardDraftSession.synchronizeClosingGeometry(card: workspace.boards[boardIndex].cards[cardIndex], fields: [.width, .height], namespace: noteNamespace(for: reference))
             scheduleSave()
         }
     }
@@ -668,7 +726,8 @@ final class AppStore: ObservableObject {
         aPort: ConnectionPort?, bPort: ConnectionPort?, type: ConnectionType = .anchored
     ) {
         guard a != b, let board = currentBoard,
-              board.cards.contains(where: { $0.id == a }), board.cards.contains(where: { $0.id == b }) else { return }
+              board.cards.contains(where: { $0.id == a }) || board.frames.contains(where: { $0.id == a }),
+              board.cards.contains(where: { $0.id == b }) || board.frames.contains(where: { $0.id == b }) else { return }
         if let existing = board.connections.first(where: { ($0.a == a && $0.b == b) || ($0.a == b && $0.b == a) }) {
             selectConnection(existing.id)
             return
@@ -700,6 +759,11 @@ final class AppStore: ObservableObject {
             }
             mutateBoard(action: "Delete card") { board in
                 board.cards.removeAll { $0.id == id }
+                board.connections.removeAll { $0.a == id || $0.b == id }
+            }
+        } else if let id = selectedFrameID {
+            mutateBoard(action: "Delete frame") { board in
+                board.frames.removeAll { $0.id == id }
                 board.connections.removeAll { $0.a == id || $0.b == id }
             }
         } else if let id = selectedConnectionID {
@@ -810,10 +874,11 @@ final class AppStore: ObservableObject {
     func updateVisibleCenter(_ point: MapPoint) { visibleCenter = point }
 
     func undo() {
-        endConnectionEdit()
+        endConnectionEdit(); endFrameEdit()
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canUndo {
             manager.undo()
         } else {
+            finishReferencesEditing(); commitPendingBoardRename()
             checkpointNoteNavigation()
             routedManager(redo: false).undo()
             undoRevision += 1
@@ -821,10 +886,11 @@ final class AppStore: ObservableObject {
     }
 
     func redo() {
-        endConnectionEdit()
+        endConnectionEdit(); endFrameEdit()
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canRedo {
             manager.redo()
         } else {
+            finishReferencesEditing(); commitPendingBoardRename()
             checkpointNoteNavigation()
             routedManager(redo: true).redo()
             undoRevision += 1
@@ -947,6 +1013,10 @@ final class AppStore: ObservableObject {
     }
 
     func prepareForTermination() {
+        commitPendingBoardRename()
+        endFrameEdit(); finishReferencesEditing()
+        for id in Array(frameDragOrigins.keys) { finishFrameGesture(id, origins: &frameDragOrigins, action: "Move frame") }
+        for id in Array(frameResizeOrigins.keys) { finishFrameGesture(id, origins: &frameResizeOrigins, action: "Resize frame") }
         isClosing = true
         editor = nil
         linkPreviews.cancelPendingLoads()
@@ -978,6 +1048,152 @@ final class AppStore: ObservableObject {
                 }
             } else if mode == .whiteboard, currentBoard?.id == boardID { selectCard(card.id) }
         }
+    }
+
+    private func applyGeometry(from source: ClueCard, fields: Set<CardGeometryField>, to target: inout ClueCard) {
+        if fields.contains(.width) { target.width = source.width }
+        if fields.contains(.height) { target.height = source.height }
+        if fields.contains(.x) { target.position.x = source.position.x }
+        if fields.contains(.y) { target.position.y = source.position.y }
+    }
+
+    private func saveEditorGeometry(_ reference: NoteID, draft: ClueCard, fields: Set<CardGeometryField>) {
+        guard let current = card(for: reference) else { return }
+        var updated = current
+        applyGeometry(from: draft, fields: fields, to: &updated)
+        guard updated.width.isFinite, updated.width > 0, updated.position.x.isFinite, updated.position.y.isFinite,
+              updated.height.map({ $0.isFinite && $0 > 0 }) ?? true else {
+            errorMessage = "Use positive sizes and valid numeric coordinates."; return
+        }
+        updated.width = min(ClueCard.widthRange.upperBound, updated.width)
+        if fields.contains(.height) { updated.height = updated.height.map { min(ClueCard.heightRange.upperBound, max(Double(ClueCardGeometry.minimumHeight(draft)), $0)) } }
+        guard updated.width != current.width || updated.height != current.height || updated.position != current.position else { return }
+        if noteGeometryOrigins[reference] == nil { noteGeometryOrigins[reference] = GeometryOrigin(card: current, fields: fields) }
+        else if var origin = noteGeometryOrigins[reference] {
+            applyGeometry(from: current, fields: fields.subtracting(origin.fields), to: &origin.card)
+            origin.fields.formUnion(fields); noteGeometryOrigins[reference] = origin
+        }
+        mutateBoard(id: reference.boardID, action: "Edit layout", undoable: false) { board in
+            guard let index = board.cards.firstIndex(where: { $0.id == reference.cardID }) else { return }
+            applyGeometry(from: updated, fields: fields, to: &board.cards[index])
+        }
+    }
+
+    func setBoardReferences(_ boardID: UUID, text: String, final: Bool = false) {
+        guard !isClosing, !loadFailed, let board = workspace.boards.first(where: { $0.id == boardID }) else { return }
+        let destination = ReferenceDestination.board(boardID)
+        if referenceDestination != destination { finishReferencesEditing(); referenceDestination = destination }
+        if board.references != text {
+            if boardReferenceOrigins[boardID] == nil { boardReferenceOrigins[boardID] = board.references }
+            mutateBoard(id: boardID, action: "Edit references", undoable: false) { $0.references = text }
+        }
+        if final { finishReferencesEditing() }
+    }
+
+    func setCardReferences(_ original: NoteID, text: String, final: Bool = false) {
+        let reference = resolveNoteReference(original)
+        guard !isClosing, !loadFailed, var draft = card(for: reference) else { return }
+        let destination = ReferenceDestination.card(reference)
+        if referenceDestination != destination { finishReferencesEditing(); finishNoteEditing(reference); referenceDestination = destination }
+        draft.references = text
+        saveNote(reference, draft: draft, final: false)
+        CardDraftSession.synchronizeReferences(cardID: reference.cardID, references: text, namespace: noteNamespace(for: reference))
+        if final { finishReferencesEditing() }
+    }
+
+    func finishReferencesEditing() {
+        let destination = referenceDestination
+        referenceDestination = nil
+        switch destination {
+        case .card(let reference): finishNoteEditing(reference)
+        case .board(let id):
+            if let original = boardReferenceOrigins.removeValue(forKey: id),
+               var before = workspace.boards.first(where: { $0.id == id }), before.references != original {
+                before.references = original; registerUndo(before: before, action: "Edit references")
+            }
+        case nil: break
+        }
+    }
+
+    func toggleReferencesInspector() {
+        endFrameEdit(); endConnectionEdit(); finishReferencesEditing()
+        isReferencesInspectorVisible.toggle()
+        if isReferencesInspectorVisible { isFrameInspectorVisible = false; isConnectionInspectorVisible = false }
+    }
+    func closeReferencesInspector() { finishReferencesEditing(); isReferencesInspectorVisible = false }
+
+    @discardableResult func createFrame(at point: MapPoint? = nil) -> UUID? {
+        guard !isClosing, !loadFailed, mode == .whiteboard, currentBoard != nil else { return nil }
+        finishReferencesEditing(); endFrameEdit()
+        let center = point ?? visibleCenter
+        let frame = ClueFrame(position: MapPoint(x: center.x - ClueFrame.defaultWidth / 2, y: center.y - ClueFrame.defaultHeight / 2))
+        mutateBoard(action: "Add frame") { $0.frames.append(frame) }
+        selectFrame(frame.id)
+        return frame.id
+    }
+
+    func selectFrame(_ id: UUID?) {
+        endConnectionEdit(); endFrameEdit(); finishReferencesEditing()
+        selectedFrameID = id; selectedCardID = nil; selectedConnectionID = nil
+        isConnectionInspectorVisible = false; isReferencesInspectorVisible = false; isFrameInspectorVisible = id != nil
+    }
+    func editFrame(_ id: UUID) { guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }; selectFrame(id) }
+    func closeFrameInspector() { endFrameEdit(); isFrameInspectorVisible = false }
+    func beginFrameEdit(_ id: UUID) {
+        guard frameEditOrigin?.frame.id != id, let board = currentBoard, let frame = board.frames.first(where: { $0.id == id }) else { return }
+        endFrameEdit(); frameEditOrigin = FrameOrigin(boardID: board.id, frame: frame)
+    }
+    func endFrameEdit() {
+        frameGestureActive = false
+        frameEditTask?.cancel(); frameEditTask = nil
+        guard let original = frameEditOrigin else { return }
+        frameEditOrigin = nil
+        guard var before = workspace.boards.first(where: { $0.id == original.boardID }),
+              let index = before.frames.firstIndex(where: { $0.id == original.frame.id }), before.frames[index] != original.frame else { return }
+        before.frames[index] = original.frame; registerUndo(before: before, action: "Edit frame")
+    }
+    func setFrameEditingGesture(_ editing: Bool) {
+        if editing {
+            endFrameEdit()
+            if let id = selectedFrameID { beginFrameEdit(id); frameGestureActive = true }
+        } else { endFrameEdit() }
+    }
+    func updateFrame(_ id: UUID, coalescing: Bool = false, _ change: (inout ClueFrame) -> Void) {
+        guard !isClosing, let board = currentBoard, let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
+        var frame = board.frames[index]; change(&frame)
+        guard frame.width.isFinite, frame.width > 0, frame.height.isFinite, frame.height > 0,
+              frame.position.x.isFinite, frame.position.y.isFinite, frame.appearance.isValid else { return }
+        if coalescing { beginFrameEdit(id) } else { endFrameEdit() }
+        mutateBoard(id: board.id, action: "Edit frame", undoable: !coalescing) { $0.frames[index] = frame }
+        if coalescing && !frameGestureActive {
+            frameEditTask?.cancel()
+            frameEditTask = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                guard !Task.isCancelled else { return }; endFrameEdit()
+            }
+        }
+    }
+    func moveFrame(_ id: UUID, to point: MapPoint, final: Bool) {
+        guard !isClosing, point.x.isFinite, point.y.isFinite, let board = currentBoard, let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
+        endFrameEdit()
+        if frameDragOrigins[id] == nil { frameDragOrigins[id] = FrameOrigin(boardID: board.id, frame: board.frames[index]) }
+        workspace.boards[workspace.boards.firstIndex(where: { $0.id == board.id })!].frames[index].position = point
+        if final { finishFrameGesture(id, origins: &frameDragOrigins, action: "Move frame") }
+    }
+    func resizeFrame(_ id: UUID, width: Double, height: Double, final: Bool) {
+        guard !isClosing, width.isFinite, width > 0, height.isFinite, height > 0, let board = currentBoard,
+              let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
+        endFrameEdit()
+        if frameResizeOrigins[id] == nil { frameResizeOrigins[id] = FrameOrigin(boardID: board.id, frame: board.frames[index]) }
+        let boardIndex = workspace.boards.firstIndex(where: { $0.id == board.id })!
+        workspace.boards[boardIndex].frames[index].width = width; workspace.boards[boardIndex].frames[index].height = height
+        if final { finishFrameGesture(id, origins: &frameResizeOrigins, action: "Resize frame") }
+    }
+    private func finishFrameGesture(_ id: UUID, origins: inout [UUID: FrameOrigin], action: String) {
+        guard let original = origins.removeValue(forKey: id), var before = workspace.boards.first(where: { $0.id == original.boardID }),
+              let index = before.frames.firstIndex(where: { $0.id == id }) else { return }
+        if before.frames[index] != original.frame { before.frames[index] = original.frame; registerUndo(before: before, action: action) }
+        scheduleSave()
     }
 
     private func mutateBoard(id: UUID? = nil, action: String, undoable: Bool = true, _ mutation: (inout ClueBoard) -> Void) {
@@ -1020,13 +1236,14 @@ final class AppStore: ObservableObject {
             else { restored.cards.append(card) }
         }
         let cardIDs = Set(restored.cards.map(\.id))
+        let endpointIDs = cardIDs.union(restored.frames.map(\.id))
         for removed in current.cards where !cardIDs.contains(removed.id) {
             retiredNoteReferences.insert(NoteID(boardID: current.id, cardID: removed.id))
         }
-        restored.connections.removeAll { !cardIDs.contains($0.a) || !cardIDs.contains($0.b) }
+        restored.connections.removeAll { !endpointIDs.contains($0.a) || !endpointIDs.contains($0.b) }
         let arrivalIDs = Set(arrivals.map(\.id))
         for edge in current.connections where arrivalIDs.contains(edge.a) || arrivalIDs.contains(edge.b) {
-            if cardIDs.contains(edge.a), cardIDs.contains(edge.b), !restored.connections.contains(where: { $0.id == edge.id }) {
+            if endpointIDs.contains(edge.a), endpointIDs.contains(edge.b), !restored.connections.contains(where: { $0.id == edge.id }) {
                 restored.connections.append(edge)
             }
         }

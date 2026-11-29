@@ -141,7 +141,8 @@ private struct PresentedCardEditor: View {
             close: close, height: size.height, linkPreviews: store.linkPreviews,
             namespace: store.noteNamespace(for: request.reference), folders: store.workspace.boards,
             location: request.reference,
-            folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) })
+            folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) },
+            editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) })
             .frame(width: size.width, height: size.height)
     }
 }

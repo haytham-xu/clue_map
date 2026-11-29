@@ -78,7 +78,7 @@ struct NotesView: View {
                         NoteListRow(entry: entry, showsBoard: store.notesShowsAll).tag(entry.reference)
                             .listRowSeparator(.hidden)
                             .contextMenu {
-                                Button("Show in Whiteboard") { store.showNoteInWhiteboard(entry.reference) }
+                                Button("Show in Canvas") { store.showNoteInWhiteboard(entry.reference) }
                                 Divider()
                                 Button("Delete note") { store.deleteNote(entry.reference) }
                             }
@@ -149,7 +149,7 @@ private struct NotesEditorPane: View {
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
                 Spacer(minLength: 6)
                 Button { store.showNoteInWhiteboard(reference) } label: {
-                    Label("Show in Whiteboard", systemImage: "rectangle.3.group").font(.system(size: 10))
+                    Label("Show in Canvas", systemImage: "rectangle.3.group").font(.system(size: 10))
                 }.buttonStyle(.borderless).help("Locate this note on its whiteboard")
                     .accessibilityIdentifier("clue-map-note-show-whiteboard")
                 PanelIconButton(symbol: "trash", label: "Delete note", identifier: "clue-map-note-delete") {
@@ -164,7 +164,8 @@ private struct NotesEditorPane: View {
                     namespace: store.noteNamespace(for: reference), synchronizationRevision: store.undoRevision,
                     endEditing: { store.finishNoteEditing(reference) },
                     folders: store.workspace.boards, location: reference,
-                    folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) })
+                    folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) },
+                    editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
         }.background(Color(nsColor: .textBackgroundColor))

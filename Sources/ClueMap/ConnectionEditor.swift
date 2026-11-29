@@ -121,8 +121,7 @@ struct ConnectionInspector: View {
 
     private func label(_ value: String) -> some View { Text(value).font(.callout.weight(.medium)) }
     private func cardTitle(_ id: UUID) -> String {
-        guard let card = store.currentBoard?.cards.first(where: { $0.id == id }) else { return "Card" }
-        return ClueCardGeometry.hasHeader(card) ? card.header : ClueCardGeometry.isImageOnly(card) ? "Image card" : "Card"
+        store.endpointName(id)
     }
     private func binding<Value>(_ path: WritableKeyPath<Connection, Value>, fallback: Value,
                                 field: ConnectionEditField? = nil) -> Binding<Value> {

@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-workspace") {
+            await runWorkspaceChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-folders") {
             await runFolderChecks(store: store, reportURL: reportURL)
             return
@@ -270,6 +274,140 @@ enum AppSmokeTest {
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
 
+    private static func runWorkspaceChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.contentView != nil }, "No workspace test window")
+            let root = try require(window.contentView, "No workspace view")
+            window.setContentSize(NSSize(width: 1360, height: 860))
+            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            store.createBoard(name: "Research board"); await settle()
+            let boardID = try require(store.currentBoard?.id, "No research board")
+            let canvasView = try require(findCanvas(in: root), "No canvas")
+            let canvas = canvasView.canvas
+            canvasView.setZoom(1); canvasView.focus(center: MapPoint())
+            let mode = try require(findButton(in: root, identifier: "clue-map-mode-whiteboard"), "No Canvas mode")
+            checks["canvas_mode_short_and_centered"] = mode.title == "Canvas" && mode.alignment == .center
+            checks["inline_board_rename_starts_on_sidebar_click"] = pressAccessibleButton(in: root, label: "Research board")
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-inline-rename.png"), window: window)
+            let name = try require(nativeViews(NSTextField.self, in: root).first { $0.identifier?.rawValue == "clue-map-board-rename-" + boardID.uuidString
+                || $0.accessibilityLabel() == "Board name" }, "No inline name field")
+            checks["board_rename_uses_no_sheet"] = window.attachedSheet == nil && cardEditorWindow(excluding: window) == nil
+            name.stringValue = "Research sources"
+            name.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: name))
+            window.makeFirstResponder(canvas); await settle()
+            checks["inline_board_rename_saves_on_focus_leave"] = store.currentBoard?.name == "Research sources"
+            let block = ContentBlock(kind: .text, text: "A clue with a citation.")
+            let cardID = try require(store.createCard(blocks: [block], header: "Research note"), "No research card")
+            await settle()
+            let card = try require(store.currentBoard?.cards.first, "No stored card")
+            let shell = try require(canvas.cardBounds[cardID], "No card shell")
+            let point = CGPoint(x: shell.minX + 65, y: shell.minY + 20)
+            let target = try require(canvas.hitTest(canvasView.worldToView(point)), "No card hit")
+            target.mouseDown(with: try mouse(.leftMouseDown, at: point, viewport: canvasView, window: window))
+            target.mouseUp(with: try mouse(.leftMouseUp, at: point, viewport: canvasView, window: window))
+            await settle()
+            checks["workspace_single_click_selects_only"] = store.selectedCardID == cardID && store.editor == nil
+            target.mouseDown(with: try mouse(.leftMouseDown, at: point, viewport: canvasView, window: window, clickCount: 2))
+            target.mouseUp(with: try mouse(.leftMouseUp, at: point, viewport: canvasView, window: window, clickCount: 2))
+            await settle()
+            let panel = try require(cardEditorWindow(excluding: window), "No double-click editor")
+            let editorRoot = try require(panel.contentView, "No editor content")
+            checks["workspace_double_click_edits"] = store.editor?.id == cardID
+            let width = try require(nativeViews(NSTextField.self, in: editorRoot).first { $0.placeholderString == "Width" }, "No width field")
+            panel.makeFirstResponder(width); await settle()
+            let fieldEditor = try require(width.currentEditor() as? NSTextView, "No numeric field editor")
+            fieldEditor.selectAll(nil); fieldEditor.insertText("24", replacementRange: NSRange(location: NSNotFound, length: 0))
+            await settle()
+            let reference = NoteID(boardID: boardID, cardID: cardID)
+            let draft = CardDraftSession.reusable(card: card, namespace: store.noteNamespace(for: reference), reportError: { store.errorMessage = $0 }, location: reference,
+                editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) }, save: { _ in })
+            checks["native_geometry_field_changes_staged_width"] = draft.draft.width == 24 && store.currentBoard?.cards.first?.width == card.width
+            let beforeReferences = try previewPixels(editorRoot)
+            draft.draft.references = "Paper A — supporting source"
+            await settle()
+            checks["references_do_not_render_on_card_preview"] = try previewPixels(editorRoot) == beforeReferences
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-metadata-editor.png"), window: panel)
+            findButton(in: editorRoot, identifier: "clue-map-editor-cancel")?.performClick(nil); await settle()
+            checks["cancel_discards_references_and_geometry"] = store.currentBoard?.cards.first?.width == card.width && store.currentBoard?.cards.first?.references.isEmpty == true
+            store.editCard(cardID); await settle()
+            let savedRoot = try require(cardEditorWindow(excluding: window)?.contentView, "No reopened editor")
+            let saving = CardDraftSession.reusable(card: card, namespace: store.noteNamespace(for: reference), reportError: { store.errorMessage = $0 }, location: reference,
+                editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) }, save: { _ in })
+            _ = saving.updateGeometry(.width, value: 64); _ = saving.updateGeometry(.x, value: -420)
+            saving.draft.references = "Paper A — supporting source"
+            findButton(in: savedRoot, identifier: "clue-map-editor-done")?.performClick(nil); await settle()
+            checks["saved_metadata_updates_canvas_size_and_position"] = canvas.cardBounds[cardID]?.width == 64 && canvas.cardBounds[cardID]?.minX == -420
+            checks["saved_references_stay_off_canvas"] = store.currentBoard?.cards.first?.references == "Paper A — supporting source"
+            checks["references_toolbar_opens_aggregate_inspector"] = pressAccessibleButton(in: root, label: "References")
+            await settle()
+            let boardRefs = try require(nativeViews(NSTextView.self, in: root).first { $0.identifier?.rawValue == "clue-map-board-references-" + boardID.uuidString }, "No board references area")
+            boardRefs.string = "Board-level reading list"; boardRefs.didChangeText(); await settle()
+            let cardRefs = try require(nativeViews(NSTextView.self, in: root).first { $0.identifier?.rawValue == "clue-map-card-references-" + cardID.uuidString }, "No card references area")
+            checks["references_inspector_includes_card_sources"] = cardRefs.string == "Paper A — supporting source"
+            cardRefs.string = "Updated card source"; cardRefs.didChangeText(); await settle()
+            checks["references_inspector_edits_both_levels"] = store.currentBoard?.references == "Board-level reading list" && store.currentBoard?.cards.first?.references == "Updated card source"
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-references-inspector.png"), window: window)
+            findButton(in: root, identifier: "clue-map-references-close")?.performClick(nil); await settle()
+            checks["references_inspector_closes_completely"] = nativeViews(NSTextView.self, in: root).allSatisfy { $0.identifier?.rawValue != "clue-map-board-references-" + boardID.uuidString }
+            let storedCard = try require(store.currentBoard?.cards.first, "No saved card")
+            let frameID = try require(store.createFrame(at: MapPoint(x: storedCard.position.x + 200, y: storedCard.position.y + 100)), "No frame")
+            await settle()
+            let bounds = try require(canvas.frameBounds[frameID], "No native frame bounds")
+            canvasView.focus(center: MapPoint(x: bounds.midX, y: bounds.midY)); await settle()
+            checks["new_frame_has_inspector_and_four_ports"] = store.isFrameInspectorVisible && ConnectionPort.allCases.allSatisfy { canvas.portPoint(for: frameID, port: $0) != nil }
+            let cardPoint = CGPoint(x: -420 + 30, y: canvas.cardBounds[cardID]!.minY + 18)
+            let innerHit = try require(canvas.hitTest(canvasView.worldToView(cardPoint)), "No contained card hit")
+            innerHit.mouseDown(with: try mouse(.leftMouseDown, at: cardPoint, viewport: canvasView, window: window))
+            innerHit.mouseUp(with: try mouse(.leftMouseUp, at: cardPoint, viewport: canvasView, window: window))
+            checks["frame_interior_does_not_block_card_selection"] = store.selectedCardID == cardID && store.editor == nil
+            store.selectFrame(frameID); await settle()
+            let borderPoint = CGPoint(x: bounds.minX + bounds.width * 0.25, y: bounds.minY)
+            let movedPoint = CGPoint(x: borderPoint.x + 70, y: borderPoint.y + 40)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: borderPoint, viewport: canvasView, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: movedPoint, viewport: canvasView, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: movedPoint, viewport: canvasView, window: window)); await settle()
+            checks["native_frame_drag_moves_only_frame"] = canvas.frameBounds[frameID]?.minX == bounds.minX + 70 && store.currentBoard?.cards.first?.position == storedCard.position
+            let frameNow = try require(canvas.frameBounds[frameID], "No dragged frame")
+            canvasView.focus(center: MapPoint(x: frameNow.midX, y: frameNow.midY)); await settle()
+            let grip = try require(canvas.frameResizeHandles(for: frameID).first { $0.axis == .both }, "No frame resize grip")
+            let resizedPoint = CGPoint(x: grip.point.x + 80, y: grip.point.y + 50)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: grip.point, viewport: canvasView, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: resizedPoint, viewport: canvasView, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: resizedPoint, viewport: canvasView, window: window)); await settle()
+            checks["native_frame_resize_updates_geometry"] = canvas.frameBounds[frameID]?.width == frameNow.width + 80 && canvas.frameBounds[frameID]?.height == frameNow.height + 50
+            store.updateFrame(frameID) { $0.title = "Research group"; $0.appearance.width = 3; $0.appearance.pattern = .longDashed }
+            store.connect(frameID, from: .right, cardID, to: .left); await settle()
+            let edge = try require(store.currentBoard?.connections.first, "No frame edge")
+            checks["frame_can_connect_to_card"] = canvas.routedLines[edge.id] != nil
+            store.updateConnection(edge.id) { $0.type = .anchored; $0.aPort = .right; $0.bPort = .left }; await settle()
+            checks["anchored_frame_ports_remain_user_chosen"] = canvas.portPoint(for: frameID, port: .right) == canvas.routedLines[edge.id]?.first
+            store.selectFrame(frameID); await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-frames.png"), window: window)
+            window.setContentSize(NSSize(width: 960, height: 660)); await settle()
+            checks["compact_canvas_keeps_requested_window_size"] = abs(root.bounds.width - 960) < 1
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-frames-compact.png"), window: window)
+            checks["compact_canvas_references_button_opens_panel"] = pressAccessibleButton(in: root, label: "References")
+            await settle()
+            checks["compact_canvas_references_inspector_is_visible"] = store.isReferencesInspectorVisible
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-references-compact.png"), window: window)
+            store.closeReferencesInspector(); await settle()
+            await store.flush()
+            let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+            checks["references_frames_and_geometry_persist"] = reopened?.boards.first { $0.id == boardID }?.frames.count == 1
+                && reopened?.boards.first { $0.id == boardID }?.references == "Board-level reading list"
+            checks["new_workspace_schema_is_10"] = reopened?.schemaVersion == 10
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
     private static func runFolderChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
         var messages: [String] = []
@@ -468,7 +606,12 @@ enum AppSmokeTest {
             await settle()
             checks["notes_long_text_grows_beyond_card_editor_cap"] = text.frame.height > 250
             checks["notes_long_text_scrolls_without_growing_window"] = abs(root.bounds.height - contentSizeBefore.height) < 1
-            checks["notes_reading_width_is_independent_from_canvas_card"] = text.frame.width > source.width + 30
+            let editingWidth = text.frame.width
+            store.resizeCard(source.id, width: 900, height: source.height, final: true)
+            await settle()
+            checks["notes_reading_width_is_independent_from_canvas_card"] = abs(text.frame.width - editingWidth) < 1 && text.frame.width > 100
+            store.resizeCard(source.id, width: source.width, height: source.height, final: true)
+            await settle()
             try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-editor.png"), window: window)
             let other = try require(originalBoard.cards.dropFirst().first, "Need a second Note fixture")
             text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
@@ -487,7 +630,7 @@ enum AppSmokeTest {
             await settle()
             store.selectNote(reference)
             await settle()
-            checks["notes_show_in_whiteboard_action_is_visible"] = pressAccessibleButton(in: root, label: "Show in Whiteboard")
+            checks["notes_show_in_whiteboard_action_is_visible"] = pressAccessibleButton(in: root, label: "Show in Canvas")
             await settle()
             guard let focused = findCanvas(in: root), let bounds = focused.canvas.cardBounds[source.id] else { throw SmokeError("No focused Whiteboard Card") }
             checks["notes_show_in_whiteboard_selects_and_focuses_same_card"] = store.mode == .whiteboard
@@ -991,7 +1134,11 @@ enum AppSmokeTest {
         clickTarget.mouseDown(with: try mouse(.leftMouseDown, at: click, viewport: canvasView, window: window))
         clickTarget.mouseUp(with: try mouse(.leftMouseUp, at: click, viewport: canvasView, window: window))
         await settle()
-        checks["single_card_click_opens_popover"] = store.editor?.id == id && window.attachedSheet == nil && cardEditorWindow(excluding: window) != nil
+        checks["single_card_click_selects_without_editing"] = store.selectedCardID == id && store.editor == nil
+        clickTarget.mouseDown(with: try mouse(.leftMouseDown, at: click, viewport: canvasView, window: window, clickCount: 2))
+        clickTarget.mouseUp(with: try mouse(.leftMouseUp, at: click, viewport: canvasView, window: window, clickCount: 2))
+        await settle()
+        checks["double_card_click_opens_editor"] = store.editor?.id == id && window.attachedSheet == nil && cardEditorWindow(excluding: window) != nil
         guard let editor = cardEditorWindow(excluding: window), let content = editor.contentView,
               let title = nativeViews(NSTextField.self, in: content).first(where: { $0.placeholderString == "Title (optional)" }) else {
             throw SmokeError("No native title editor")

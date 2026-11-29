@@ -72,7 +72,7 @@ struct ClueMapApp: App {
                     .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
             }
             CommandMenu("View") {
-                Button("Whiteboard") { store.setMode(.whiteboard) }.keyboardShortcut("1")
+                Button("Canvas") { store.setMode(.whiteboard) }.keyboardShortcut("1")
                 Button("Notes") { store.setMode(.notes) }.keyboardShortcut("2")
             }
             CommandMenu("Board") {
@@ -80,12 +80,12 @@ struct ClueMapApp: App {
                     Button("Edit selected card") { if let id = store.selectedCardID { store.editCard(id) } }
                         .disabled(store.selectedCardID == nil || store.editor != nil)
                 } else {
-                    Button("Show note in Whiteboard") { if let ref = store.selectedNote { store.showNoteInWhiteboard(ref) } }
+                    Button("Show note in Canvas") { if let ref = store.selectedNote { store.showNoteInWhiteboard(ref) } }
                         .disabled(store.selectedNote == nil)
                 }
                 Button(store.mode == .notes ? "Delete selected note" : "Delete selected") { store.deleteSelection() }
                     .disabled(store.mode == .notes ? store.selectedNote == nil :
-                        (store.selectedCardID == nil && store.selectedConnectionID == nil) || store.editor != nil)
+                        (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil) || store.editor != nil)
             }
         }
     }

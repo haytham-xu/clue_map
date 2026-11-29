@@ -55,10 +55,10 @@ import Testing
         #expect(canvas.connectionPath(for: edge.id) == previous, "Keep the safe released curve until final routing completes")
         board.connections[0].freeWaypoints = guides
         configure()
-        try await settle(surface)
-        let final = try #require(canvas.connectionPath(for: edge.id))
         let expected = try #require(ObstacleRouter.connectionPaths(connections: board.connections,
             nodes: canvas.cardBounds.map { RoutingNode(id: $0.key, rect: $0.value) })[edge.id])
+        try await settleCanonicalRoute(surface, id: edge.id, expected: expected)
+        let final = try #require(canvas.connectionPath(for: edge.id))
         #expect(final == expected, "The committed preview must retire when final canonical routing arrives")
         #expect(final.sampledPoints(stepsPerCurve: 100).contains { hypot($0.x - destination.x, $0.y - destination.y) < 0.001 })
     }
@@ -319,7 +319,7 @@ import Testing
         #expect(finished && !anchoredCallback)
     }
 
-    @Test @MainActor func singleClickEditsCardAndHeaderDragDoesNot() async throws {
+    @Test @MainActor func singleClickSelectsDoubleClickEditsAndHeaderDragDoesNot() async throws {
         _ = NSApplication.shared
         let card = ClueCard(header: "Click or drag", content: [ContentBlock(kind: .text, text: "Click this card to edit")],
                             position: MapPoint(x: -160, y: -100))
@@ -334,6 +334,9 @@ import Testing
         let hit = try #require(surface.canvas.hitTest(surface.worldToView(body)))
         hit.mouseDown(with: try event(.leftMouseDown, world: body, canvas: surface.canvas, window: window))
         hit.mouseUp(with: try event(.leftMouseUp, world: body, canvas: surface.canvas, window: window))
+        #expect(edits == 0)
+        hit.mouseDown(with: try event(.leftMouseDown, world: body, canvas: surface.canvas, window: window, clicks: 2))
+        hit.mouseUp(with: try event(.leftMouseUp, world: body, canvas: surface.canvas, window: window, clicks: 2))
         #expect(edits == 1)
         let header = CGPoint(x: shell.minX + 90, y: shell.minY + 22)
         let drag = try #require(surface.canvas.hitTest(surface.worldToView(header)))
@@ -557,10 +560,23 @@ import Testing
         }
     }
 
+    @MainActor private func settleCanonicalRoute(_ surface: ClueCanvasScrollView, id: UUID, expected: ConnectionPath) async throws {
+        surface.layoutSubtreeIfNeeded()
+        let deadline = ProcessInfo.processInfo.systemUptime + 3
+        // A released Free preview remains visible while the detached solver
+        // runs. Wait for both its canonical cache and rendered handoff rather
+        // than treating a non-nil preview or an 80 ms sleep as route readiness.
+        while (surface.canvas.routedLines[id] != expected.points || surface.canvas.connectionPath(for: id) != expected),
+              ProcessInfo.processInfo.systemUptime < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+            surface.layoutSubtreeIfNeeded()
+        }
+    }
+
     @MainActor private func event(_ type: NSEvent.EventType, world: CGPoint,
-        canvas: ClueCanvasDocumentView, window: NSWindow) throws -> NSEvent {
+        canvas: ClueCanvasDocumentView, window: NSWindow, clicks: Int = 1) throws -> NSEvent {
         try #require(NSEvent.mouseEvent(with: type, location: canvas.convert(canvas.worldToView(world), to: nil),
             modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-            context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
     }
 }
