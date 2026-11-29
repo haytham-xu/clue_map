@@ -93,11 +93,19 @@ struct CardEditor: View {
             HSplitView {
                 editingColumn.frame(minWidth: isNotes ? 180 : 300, idealWidth: isNotes ? 330 : 590,
                                     maxWidth: .infinity, maxHeight: .infinity)
-                CardEditorPreview(card: session.draft, assets: assets, linkPreviews: linkPreviews)
+                livePreview
                     .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
             }
             .accessibilityIdentifier("clue-map-editor-split")
             editorFooter
+        }
+    }
+
+    @ViewBuilder private var livePreview: some View {
+        if isNotes {
+            NotesContentPreview(card: session.draft, assets: assets, linkPreviews: linkPreviews)
+        } else {
+            CardEditorPreview(card: session.draft, assets: assets, linkPreviews: linkPreviews)
         }
     }
 

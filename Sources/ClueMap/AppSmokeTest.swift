@@ -285,9 +285,13 @@ enum AppSmokeTest {
             let wbRect = whiteboard.convert(whiteboard.bounds, to: root)
             let notesRect = notes.convert(notes.bounds, to: root)
             checks["modes_are_in_left_drawer"] = wbRect.maxX < 220 && notesRect.maxX < 220
+            checks["modes_share_one_horizontal_row"] = abs(wbRect.midY - notesRect.midY) < 1 && wbRect.maxX <= notesRect.minX
             checks["toolbar_mode_switch_removed"] = !nativeViews(NSSegmentedControl.self, in: root).contains { $0.label(forSegment: 0) == "Whiteboard" }
             store.isSidebarCollapsed = true; await settle()
             let railNotes = try require(findButton(in: root, identifier: "clue-map-mode-notes"), "No collapsed Notes button")
+            let railWhiteboard = try require(findButton(in: root, identifier: "clue-map-mode-whiteboard"), "No collapsed Whiteboard button")
+            checks["collapsed_modes_share_one_horizontal_row"] = abs(railNotes.convert(railNotes.bounds, to: root).midY
+                - railWhiteboard.convert(railWhiteboard.bounds, to: root).midY) < 1 && railNotes.bounds.width >= 22
             checks["collapsed_modes_keep_icons_and_labels"] = railNotes.title.isEmpty && railNotes.image != nil && railNotes.accessibilityLabel() == "Notes"
             railNotes.performClick(nil); await settle()
             checks["collapsed_notes_mode_works"] = store.mode == .notes
@@ -441,6 +445,8 @@ enum AppSmokeTest {
                 throw SmokeError("No growing native Note text editor")
             }
             checks["notes_edits_inline_without_panel"] = store.editor == nil && cardEditorWindow(excluding: window) == nil
+            checks["notes_preview_has_no_card_scale_or_disclosure"] = !nativeViews(NSSegmentedControl.self, in: root).contains { $0.label(forSegment: 0) == "Fit" }
+                && findButton(in: root, identifier: "clue-map-disclosure-" + source.id.uuidString) == nil
             checks["notes_does_not_require_done_or_cancel"] = findButton(in: root, identifier: "clue-map-editor-done") == nil
                 && findButton(in: root, identifier: "clue-map-editor-cancel") == nil
             let originalText = text.string

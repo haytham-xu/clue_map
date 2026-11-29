@@ -6,7 +6,7 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 
 ## Workspace
 
-Switch between **Whiteboard** and **Notes** below Clue Map in the left sidebar, or with Command-1 / Command-2. The collapsed sidebar keeps both mode icons. Both pages use the same cards.
+Switch between the side-by-side **Whiteboard** and **Notes** buttons below Clue Map in the left sidebar, or with Command-1 / Command-2. The collapsed sidebar keeps both mode icons in one row. Both pages use the same cards.
 
 - Create and switch between separate boards.
 - Cards display only populated title, content and details sections. Content and details support ordered text, links, images and videos.
@@ -19,7 +19,7 @@ Switch between **Whiteboard** and **Notes** below Clue Map in the left sidebar, 
 
 ## Notes
 
-Notes shows the current Folder as a searchable list, with **All Notes** available in the left sidebar. Each whiteboard is also a Folder; there is one shared collection of cards. Select a note to edit its full text, links, images and videos on the left of the editor, with a live card preview on the right. Text grows naturally with the page; a card's canvas dimensions do not constrain editing. Changes save automatically. Preview Details expansion is independent of the whiteboard. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched.
+Notes shows the current Folder as a searchable list, with **All Notes** available in the left sidebar. Each whiteboard is also a Folder; there is one shared collection of cards. Select a note to edit its full text, links, images and videos on the left, with a live reading preview on the right. The preview renders the complete title, content and Details as a document, with readable fonts, natural wrapping and vertical scrolling. It has no card outline, fixed card size or zoom controls. Card dimensions and whiteboard disclosure do not constrain either Notes pane. Changes save automatically. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched. Whiteboard editing keeps the card preview and its Fit/100% controls.
 
 Choose **Folder** at the top of either editor to move a card to another whiteboard. Notes applies the move through autosave; the whiteboard panel applies it on Done or outside dismissal. The app follows the same card to its destination, retaining content, media, size and position. Moving a card detaches its connections on the source whiteboard. Undo returns the card and restores those connections; Redo moves it again. Pending imports follow the card. A destination with a conflicting card identity is unavailable. Folders are the existing whiteboards, with no separate copies or hierarchy.
 

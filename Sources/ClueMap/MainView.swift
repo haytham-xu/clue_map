@@ -66,10 +66,10 @@ struct MainView: View {
                     sidebarToggle
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
-            VStack(spacing: 4) {
+            HStack(spacing: 4) {
                 modeButton(.whiteboard, title: "Whiteboard", symbol: "rectangle.3.group")
                 modeButton(.notes, title: "Notes", symbol: "doc.text")
-            }.padding(.horizontal, 10).padding(.bottom, 20)
+            }.padding(.horizontal, store.isSidebarCollapsed ? 2 : 10).padding(.bottom, 20)
             if store.mode == .notes {
                 Button { store.showAllNotes() } label: {
                     HStack(spacing: 9) {
@@ -139,7 +139,7 @@ struct MainView: View {
         SidebarModeButton(title: title, symbol: symbol, collapsed: store.isSidebarCollapsed,
                           selected: store.mode == mode, enabled: store.isReady,
                           identifier: "clue-map-mode-" + mode.rawValue) { store.setMode(mode) }
-            .frame(height: 38)
+            .frame(maxWidth: .infinity).frame(height: store.isSidebarCollapsed ? 32 : 38)
             .background(store.mode == mode ? MapTheme.accent.opacity(0.10) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8))
     }
