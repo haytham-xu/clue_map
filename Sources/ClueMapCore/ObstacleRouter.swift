@@ -14,16 +14,20 @@ public struct RoutingNode: Sendable {
     public var additionalObstacles: [CGRect]
     /// Hollow Frames are endpoints without blocking routes through their interior.
     public var isObstacle: Bool
+    /// Free endpoints follow a non-obstacle Frame's actual outline.
+    public var boundaryShape: FrameShape
 
     public init(
         id: UUID, rect: CGRect, anchorRect: CGRect? = nil,
-        additionalObstacles: [CGRect] = [], isObstacle: Bool = true
+        additionalObstacles: [CGRect] = [], isObstacle: Bool = true,
+        boundaryShape: FrameShape = .rectangle
     ) {
         self.id = id
         self.rect = rect
         self.explicitAnchorRect = anchorRect
         self.additionalObstacles = additionalObstacles
         self.isObstacle = isObstacle
+        self.boundaryShape = boundaryShape
     }
 }
 
@@ -152,14 +156,14 @@ public enum ObstacleRouter {
         let a = source.anchorRect.standardized, b = target.anchorRect.standardized
         guard isFinite(a), isFinite(b), a.width > 0, a.height > 0, b.width > 0, b.height > 0 else { return [] }
         if !source.isObstacle, a.contains(centre(b)) {
-            let sourcePoint = hollowBoundaryPoint(a, toward: centre(b))
-            return [sourcePoint, rayBoundaryPoint(b, toward: sourcePoint)]
+            let sourcePoint = hollowBoundaryPoint(source, toward: centre(b))
+            return [sourcePoint, rayBoundaryPoint(target, toward: sourcePoint)]
         }
         if !target.isObstacle, b.contains(centre(a)) {
-            let targetPoint = hollowBoundaryPoint(b, toward: centre(a))
-            return [rayBoundaryPoint(a, toward: targetPoint), targetPoint]
+            let targetPoint = hollowBoundaryPoint(target, toward: centre(a))
+            return [rayBoundaryPoint(source, toward: targetPoint), targetPoint]
         }
-        return floatingBoundaryPoints(from: a, to: b)
+        return [rayBoundaryPoint(source, toward: centre(b)), rayBoundaryPoint(target, toward: centre(a))]
     }
 
     /// Anchored edges use the current chosen dot; free edges use floating
@@ -273,11 +277,27 @@ public enum ObstacleRouter {
         return CGPoint(x: center.x + dx * scale, y: center.y + dy * scale)
     }
 
-    private static func hollowBoundaryPoint(_ rectangle: CGRect, toward target: CGPoint) -> CGPoint {
+    private static func rayBoundaryPoint(_ node: RoutingNode, toward target: CGPoint) -> CGPoint {
+        let rectangle = node.anchorRect.standardized
+        guard !node.isObstacle, node.boundaryShape == .ellipse || node.boundaryShape == .diamond else {
+            return rayBoundaryPoint(rectangle, toward: target)
+        }
+        let center = centre(rectangle)
+        let dx = target.x - center.x, dy = target.y - center.y
+        let radiusX = rectangle.width / 2, radiusY = rectangle.height / 2
+        let normalizedX = dx / radiusX, normalizedY = dy / radiusY
+        let scale = node.boundaryShape == .ellipse
+            ? hypot(normalizedX, normalizedY) : abs(normalizedX) + abs(normalizedY)
+        guard scale > epsilon else { return CGPoint(x: rectangle.maxX, y: rectangle.midY) }
+        return CGPoint(x: center.x + dx / scale, y: center.y + dy / scale)
+    }
+
+    private static func hollowBoundaryPoint(_ node: RoutingNode, toward target: CGPoint) -> CGPoint {
+        let rectangle = node.anchorRect.standardized
         let center = centre(rectangle)
         return abs(target.x - center.x) <= epsilon && abs(target.y - center.y) <= epsilon
             ? CGPoint(x: rectangle.maxX, y: rectangle.midY)
-            : rayBoundaryPoint(rectangle, toward: target)
+            : rayBoundaryPoint(node, toward: target)
     }
 
     /// General segment/rectangle clipping, including diagonal floating rays.
@@ -323,8 +343,8 @@ public enum ObstacleRouter {
             source: source, target: target, nodes: nodes,
             sourcePreference: sourcePreference, targetPreference: targetPreference, clearance: 0
         ) { return path }
-        let start = boundaryPoint(source.anchorRect, side: sourcePreference.side, fraction: sourcePreference.fraction)
-        let end = boundaryPoint(target.anchorRect, side: targetPreference.side, fraction: targetPreference.fraction)
+        let start = boundaryPoint(source, side: sourcePreference.side, fraction: sourcePreference.fraction, fixed: sourcePreference.isFixed)
+        let end = boundaryPoint(target, side: targetPreference.side, fraction: targetPreference.fraction, fixed: targetPreference.isFixed)
         if abs(start.x - end.x) >= abs(start.y - end.y) {
             let middle = (start.x + end.x) / 2
             return simplify([start, CGPoint(x: middle, y: start.y), CGPoint(x: middle, y: end.y), end])
@@ -347,8 +367,8 @@ public enum ObstacleRouter {
             let guides = visibleGuides
             guard guides.allSatisfy({ point in !searchObstacles.contains { inside(point, $0) } }) else { continue }
             guard let firstGuide = guides.first, let lastGuide = guides.last else { continue }
-            let firstBoundary = rayBoundaryPoint(source.anchorRect, toward: firstGuide)
-            let lastBoundary = rayBoundaryPoint(target.anchorRect, toward: lastGuide)
+            let firstBoundary = rayBoundaryPoint(source, toward: firstGuide)
+            let lastBoundary = rayBoundaryPoint(target, toward: lastGuide)
             let checkpoints = [firstBoundary] + guides + [lastBoundary]
             let sourcePreference = floatingPreference(source.anchorRect,
                 toward: CGRect(x: firstGuide.x - 1, y: firstGuide.y - 1, width: 2, height: 2))
@@ -523,7 +543,7 @@ public enum ObstacleRouter {
                 if !fractions.contains(where: { abs($0 - fraction) <= epsilon }) { fractions.append(fraction) }
             }
             for fraction in fractions {
-                let boundary = boundaryPoint(node.anchorRect, side: side, fraction: fraction)
+                let boundary = boundaryPoint(node, side: side, fraction: fraction, fixed: preference.isFixed)
                 var escape = boundary
                 switch side {
                 case .left: escape.x -= clearance
@@ -664,7 +684,8 @@ public enum ObstacleRouter {
             let additional = node.additionalObstacles.map(\.standardized).filter {
                 isFinite($0) && $0.width > epsilon && $0.height > epsilon
             }
-            return RoutingNode(id: node.id, rect: rect, anchorRect: anchorRect, additionalObstacles: additional, isObstacle: node.isObstacle)
+            return RoutingNode(id: node.id, rect: rect, anchorRect: anchorRect, additionalObstacles: additional,
+                               isObstacle: node.isObstacle, boundaryShape: node.boundaryShape)
         }
     }
 
@@ -686,6 +707,25 @@ public enum ObstacleRouter {
         case .right: return CGPoint(x: rect.maxX, y: rect.minY + rect.height * t)
         case .top: return CGPoint(x: rect.minX + rect.width * t, y: rect.minY)
         case .bottom: return CGPoint(x: rect.minX + rect.width * t, y: rect.maxY)
+        }
+    }
+    private static func boundaryPoint(_ node: RoutingNode, side: Side, fraction: CGFloat, fixed: Bool) -> CGPoint {
+        let rectangle = node.anchorRect
+        let point = boundaryPoint(rectangle, side: side, fraction: fraction)
+        // Fixed midpoint ports and real Card obstacles retain their exact
+        // rectangle behavior. Floating Frame exits intersect the chosen lane
+        // with the shape before path search, keeping nested Card avoidance safe.
+        guard !fixed, !node.isObstacle, node.boundaryShape == .ellipse || node.boundaryShape == .diamond else { return point }
+        let radiusX = rectangle.width / 2, radiusY = rectangle.height / 2
+        switch side {
+        case .left, .right:
+            let normalized = abs((point.y - rectangle.midY) / radiusY)
+            let extent = node.boundaryShape == .ellipse ? sqrt(max(0, 1 - normalized * normalized)) : max(0, 1 - normalized)
+            return CGPoint(x: rectangle.midX + (side == .right ? 1 : -1) * radiusX * extent, y: point.y)
+        case .top, .bottom:
+            let normalized = abs((point.x - rectangle.midX) / radiusX)
+            let extent = node.boundaryShape == .ellipse ? sqrt(max(0, 1 - normalized * normalized)) : max(0, 1 - normalized)
+            return CGPoint(x: point.x, y: rectangle.midY + (side == .bottom ? 1 : -1) * radiusY * extent)
         }
     }
     private static func inside(_ point: CGPoint, _ rect: CGRect) -> Bool {

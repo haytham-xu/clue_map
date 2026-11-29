@@ -21,7 +21,7 @@ struct CardEditorPreview: View {
     }
 
     private var previewCard: ClueCard {
-        var value = card
+        var value = ClueCardGeometry.displayCard(card)
         value.isDetailsExpanded = detailsExpanded && ClueCardGeometry.hasDetails(card)
         return value
     }
@@ -39,7 +39,7 @@ struct CardEditorPreview: View {
             Divider()
             GeometryReader { proxy in
                 let scale = renderScale(for: proxy.size.width)
-                let width = max(proxy.size.width, CGFloat(card.width) * scale + Metrics.padding * 2)
+                let width = max(proxy.size.width, CGFloat(previewCard.width) * scale + Metrics.padding * 2)
                 ScrollView([.horizontal, .vertical]) {
                     ClueCardView(card: previewCard, selected: false, assets: assets,
                         edit: {}, toggleDetails: { detailsExpanded.toggle() },
@@ -59,8 +59,9 @@ struct CardEditorPreview: View {
     }
 
     private func renderScale(for width: CGFloat) -> CGFloat {
-        guard scaleMode == .fit, width.isFinite, card.width.isFinite, card.width > 0 else { return 1 }
-        return min(1, max(0.05, (width - Metrics.padding * 2) / CGFloat(card.width)))
+        let cardWidth = ClueCardGeometry.displayWidth(for: card)
+        guard scaleMode == .fit, width.isFinite, cardWidth.isFinite, cardWidth > 0 else { return 1 }
+        return min(1, max(0.05, (width - Metrics.padding * 2) / cardWidth))
     }
 
     private var scalePicker: some View {

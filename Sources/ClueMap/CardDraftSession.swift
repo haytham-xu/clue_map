@@ -54,7 +54,10 @@ final class CardDraftSession: ObservableObject {
             var updated = session.draft
             if !session.geometryEdits.contains(.x) { updated.position.x = card.position.x }
             if !session.geometryEdits.contains(.y) { updated.position.y = card.position.y }
-            if !session.geometryEdits.contains(.width) { updated.width = card.width }
+            if !session.geometryEdits.contains(.width) {
+                updated.width = card.width
+                updated.automaticallySizesWidth = card.automaticallySizesWidth
+            }
             if !session.geometryEdits.contains(.height) { updated.height = card.height }
             updated.isDetailsExpanded = card.isDetailsExpanded
             if updated != session.draft { session.draft = updated }
@@ -112,7 +115,7 @@ final class CardDraftSession: ObservableObject {
     static func synchronizeClosingGeometry(card: ClueCard, fields: Set<CardGeometryField>, namespace: String) {
         for session in Array(openSessions.values) where session.draft.id == card.id && session.namespace == namespace && session.disposition == .saveRequested {
             var updated = session.draft
-            if fields.contains(.width) { updated.width = card.width }
+            if fields.contains(.width) { updated.width = card.width; updated.automaticallySizesWidth = card.automaticallySizesWidth }
             if fields.contains(.height) { updated.height = card.height }
             if fields.contains(.x) { updated.position.x = card.position.x }
             if fields.contains(.y) { updated.position.y = card.position.y }
@@ -153,8 +156,9 @@ final class CardDraftSession: ObservableObject {
         switch field {
         case .width:
             guard let value, value.isFinite, value > 0, value <= ClueCard.widthRange.upperBound else { return false }
-            guard draft.width != value else { return true }
+            guard draft.width != value || draft.automaticallySizesWidth else { return true }
             geometryEdits.insert(.width)
+            draft.automaticallySizesWidth = false
             draft.width = value
         case .height:
             guard value.map({ $0.isFinite && ClueCard.heightRange.contains($0) }) ?? true else { return false }
@@ -281,7 +285,7 @@ final class CardDraftSession: ObservableObject {
 
     private static func isEmpty(_ block: ContentBlock) -> Bool {
         switch block.kind {
-        case .text: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .text, .markdown: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .link: block.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .image, .video: block.assetID == nil

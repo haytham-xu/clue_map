@@ -9,6 +9,11 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-interactions") {
+            await runInteractionChecks(store: store, reportURL: reportURL)
+            return
+        }
+        store.cardEditTrigger = .doubleClick
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-workspace") {
             await runWorkspaceChecks(store: store, reportURL: reportURL)
             return
@@ -274,6 +279,127 @@ enum AppSmokeTest {
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
 
+    private static func runInteractionChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.contentView != nil }, "No interaction window")
+            let root = try require(window.contentView, "No interaction content")
+            window.setContentSize(NSSize(width: 1360, height: 880))
+            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            checks["interaction_default_edit_trigger_is_single_click"] = store.cardEditTrigger == .singleClick
+            store.createBoard(name: "Canvas interactions"); await settle()
+            let first = try require(store.createCard(header: "First clue"), "No first card")
+            let second = try require(store.createCard(header: "Second clue"), "No second card")
+            let third = try require(store.createCard(header: "Outside selection"), "No third card")
+            for (id, point) in [(first, MapPoint(x: -400, y: -140)), (second, MapPoint(x: 20, y: -100)), (third, MapPoint(x: 340, y: -100))] {
+                store.resizeCard(id, width: 160, height: 100, final: true); store.moveCard(id, to: point, final: true)
+            }
+            store.clearSelection(); await settle()
+            let viewport = try require(findCanvas(in: root), "No interaction canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint())
+            let canvas = viewport.canvas
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -320, y: -110), viewport: viewport, window: window))
+            checks["interaction_hover_reveals_unselected_card_ports"] = canvas.hoveredCardID == first && store.selectedElementIDs.isEmpty
+                && ConnectionPort.allCases.allSatisfy { canvas.portPoint(for: first, port: $0) != nil }
+            let ghost = try require(canvas.linkedCardGhostRect(for: first), "No linked ghost")
+            checks["interaction_ghost_matches_rendered_parent"] = ghost.size == canvas.cardBounds[first]?.size
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-hover-ghost.png"), window: window)
+            let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: ghostPoint, viewport: viewport, window: window))
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: ghostPoint, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, viewport: viewport, window: window)); await settle()
+            let child = try require(store.currentBoard?.cards.first { ![first, second, third].contains($0.id) }, "Ghost did not create a card")
+            checks["interaction_ghost_creates_blank_unmarked_linked_card"] = child.header.isEmpty && child.content.isEmpty && !child.isNote
+                && child.width == ghost.width && child.height == ghost.height && store.currentBoard?.connections.contains { $0.connects(first, child.id) } == true
+            store.undo(); await settle()
+            checks["interaction_linked_card_has_one_undo"] = store.currentBoard?.cards.count == 3 && store.currentBoard?.connections.isEmpty == true
+            store.clearSelection()
+            let start = CGPoint(x: -440, y: -180), end = CGPoint(x: 210, y: 40)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: viewport, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: viewport, window: window))
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-marquee.png"), window: window)
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: viewport, window: window)); await settle()
+            checks["interaction_marquee_selects_multiple_cards"] = store.selectedElementIDs == [first, second]
+            store.undoManager.removeAllActions()
+            let dragStart = CGPoint(x: -370, y: -120), dragEnd = CGPoint(x: -310, y: -75)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: dragStart, viewport: viewport, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: dragEnd, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: dragEnd, viewport: viewport, window: window)); await settle()
+            checks["interaction_multi_drag_moves_both_without_editor"] = store.currentBoard?.cards.first { $0.id == first }?.position == MapPoint(x: -340, y: -95)
+                && store.currentBoard?.cards.first { $0.id == second }?.position == MapPoint(x: 80, y: -55) && store.editor == nil
+            store.undo(); await settle()
+            checks["interaction_multi_drag_has_one_undo"] = store.currentBoard?.cards.first { $0.id == first }?.position == MapPoint(x: -400, y: -140)
+                && store.currentBoard?.cards.first { $0.id == second }?.position == MapPoint(x: 20, y: -100) && !store.undoManager.canUndo
+            store.selectElements([first, second]); await settle()
+            let menu = canvas.contextMenu(cardID: first)
+            let groupIndex = try require(menu.items.firstIndex { $0.title == "Group" }, "No Group menu")
+            menu.performActionForItem(at: groupIndex); await settle()
+            checks["interaction_context_menu_creates_group"] = Set(store.currentBoard?.groups.first?.memberIDs ?? []) == [first, second]
+            store.selectCard(first)
+            checks["interaction_group_selects_all_members"] = store.selectedElementIDs == [first, second]
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-group.png"), window: window)
+            let ellipse = try require(store.createFrame(at: MapPoint(x: 60, y: 140), shape: .ellipse), "No ellipse")
+            store.updateFrame(ellipse) { $0.title = "Cluster"; $0.text = "Center text"; $0.fillColor = .accent; $0.fillOpacity = 0.4 }
+            store.changeLayer(.sendToBack); await settle()
+            checks["interaction_filled_shape_supports_center_text_and_layers"] = store.currentFrame?.shape == .ellipse
+                && store.currentFrame?.text == "Center text" && store.currentBoard?.orderedElementIDs.first == ellipse
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-shape-layers.png"), window: window)
+            let annotation = try require(store.createFrame(at: MapPoint(x: -220, y: 200), shape: .text), "No text annotation")
+            store.updateFrame(annotation) { $0.text = "A standalone annotation"; $0.width = 320; $0.height = 60 }
+            await settle()
+            checks["interaction_standalone_text_is_a_board_element"] = store.currentFrame?.shape == .text && store.currentFrame?.fillColor == nil
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-text-annotation.png"), window: window)
+            store.createBoard(name: "Markdown notes"); await settle()
+            let markdown = ContentBlock(kind: .markdown, text: "# Research findings\n\n**Key evidence** with a [source](https://example.com).\n\n- First observation\n- Second observation\n\n> Supporting context\n\n" + String(repeating: "A complete paragraph remains visible on the canvas. ", count: 30))
+            let noteID = try require(store.createCard(blocks: [markdown], header: "Reading note"), "No Markdown card")
+            await settle()
+            let notesBoard = try require(store.currentBoard?.id, "No Markdown Board")
+            let noteShell = try require(canvas.cardBounds[noteID], "No Markdown shell")
+            checks["interaction_content_auto_grows_width_and_full_height"] = noteShell.width > ClueCard.defaultWidth && noteShell.height > 200
+            viewport.focus(center: MapPoint(x: noteShell.midX, y: noteShell.midY)); await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-markdown-card.png"), window: window)
+            let click = CGPoint(x: noteShell.minX + 70, y: noteShell.minY + 20)
+            let hit = try require(canvas.hitTest(viewport.worldToView(click)), "No Markdown card target")
+            hit.mouseDown(with: try mouse(.leftMouseDown, at: click, viewport: viewport, window: window))
+            hit.mouseUp(with: try mouse(.leftMouseUp, at: click, viewport: viewport, window: window)); await settle()
+            let editor = try require(cardEditorWindow(excluding: window), "Single click did not open editor")
+            let editorRoot = try require(editor.contentView, "No Markdown editor")
+            checks["interaction_single_click_editor_is_configurable"] = store.editor?.id == noteID
+            checks["interaction_note_checkbox_is_available"] = pressAccessibleButton(in: editorRoot, label: "Show in Notes")
+            await settle()
+            checks["interaction_note_checkbox_is_staged"] = store.currentBoard?.cards.first?.isNote == false
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-markdown-editor.png"), window: editor)
+            findButton(in: editorRoot, identifier: "clue-map-editor-done")?.performClick(nil); await settle()
+            store.setMode(.notes); await settle()
+            checks["interaction_only_checked_card_appears_in_notes"] = NotesProjection.entries(workspace: store.workspace, boardID: notesBoard).map(\.reference.cardID) == [noteID]
+            checks["interaction_markdown_uses_native_notes_editor"] = nativeViews(NSTextView.self, in: root).contains { $0.identifier?.rawValue == "clue-map-note-markdown-" + markdown.id.uuidString }
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-markdown-notes.png"), window: window)
+            checks["interaction_notes_can_remove_note_status"] = pressAccessibleButton(in: root, label: "Show in Notes")
+            await settle()
+            checks["interaction_unchecked_note_retains_canvas_card"] = NotesProjection.entries(workspace: store.workspace, boardID: notesBoard).isEmpty
+                && store.currentBoard?.cards.contains { $0.id == noteID && !$0.isNote } == true
+            checks["interaction_settings_link_opens_native_window"] = pressAccessibleButton(in: root, label: "Settings")
+            await settle()
+            let settings = try require(NSApp.windows.first { $0.isVisible && $0 !== window && $0.contentView != nil }, "No Settings window")
+            let settingsRoot = try require(settings.contentView, "No Settings content")
+            checks["interaction_settings_changes_edit_trigger"] = pressAccessibleButton(in: settingsRoot, label: "Double click")
+            await settle()
+            checks["interaction_settings_updates_live"] = store.cardEditTrigger == .doubleClick
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-settings.png"), window: settings)
+            settings.close()
+            await store.flush()
+            let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+            checks["interaction_models_persist_schema11"] = reopened?.schemaVersion == 11 && reopened?.boards.contains { $0.cards.contains { $0.id == noteID && $0.content.first?.kind == .markdown && !$0.isNote } } == true
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
     private static func runWorkspaceChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
         var messages: [String] = []
@@ -291,8 +417,12 @@ enum AppSmokeTest {
             canvasView.setZoom(1); canvasView.focus(center: MapPoint())
             let mode = try require(findButton(in: root, identifier: "clue-map-mode-whiteboard"), "No Canvas mode")
             checks["canvas_mode_short_and_centered"] = mode.title == "Canvas" && mode.alignment == .center
-            checks["inline_board_rename_starts_on_sidebar_click"] = pressAccessibleButton(in: root, label: "Research board")
+            checks["sidebar_board_click_selects_only"] = pressAccessibleButton(in: root, label: "Research board")
+                && store.currentBoard?.id == boardID
             await settle()
+            checks["sidebar_board_click_does_not_rename"] = nativeViews(NSTextField.self, in: root).allSatisfy { $0.accessibilityLabel() != "Board name" }
+            let actions = try require(findButton(in: root, identifier: "clue-map-board-menu-" + boardID.uuidString)?.menu, "No Board actions menu")
+            actions.performActionForItem(at: 0); await settle()
             try screenshot(to: reportURL.appendingPathComponent("clue-map-inline-rename.png"), window: window)
             let name = try require(nativeViews(NSTextField.self, in: root).first { $0.identifier?.rawValue == "clue-map-board-rename-" + boardID.uuidString
                 || $0.accessibilityLabel() == "Board name" }, "No inline name field")
@@ -400,7 +530,7 @@ enum AppSmokeTest {
             let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
             checks["references_frames_and_geometry_persist"] = reopened?.boards.first { $0.id == boardID }?.frames.count == 1
                 && reopened?.boards.first { $0.id == boardID }?.references == "Board-level reading list"
-            checks["new_workspace_schema_is_10"] = reopened?.schemaVersion == 10
+            checks["new_workspace_schema_is_11"] = reopened?.schemaVersion == 11
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
         let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
@@ -440,7 +570,7 @@ enum AppSmokeTest {
             store.createBoard(name: "Source Folder")
             let sourceID = try require(store.currentBoard?.id, "No source folder")
             let textBlock = ContentBlock(kind: .text, text: "Evidence gathered from the project wiki.")
-            let cardID = try require(store.createCard(blocks: [textBlock], header: "Original title"), "No source card")
+            let cardID = try require(store.createCard(blocks: [textBlock], header: "Original title", isNote: true), "No source card")
             var detailedCard = try require(store.currentBoard?.cards.first(where: { $0.id == cardID }), "No details fixture")
             detailedCard.details = [ContentBlock(kind: .text, text: "Extra context remains independently collapsible.")]
             store.saveCard(detailedCard)
@@ -566,6 +696,8 @@ enum AppSmokeTest {
                   let root = window.contentView, let originalCanvas = findCanvas(in: root),
                   let mode = findButton(in: root, identifier: "clue-map-mode-notes") else { throw SmokeError("No Notes mode test shell") }
             let reference = NoteID(boardID: originalBoard.id, cardID: source.id)
+            var peerNote = try require(originalBoard.cards.dropFirst().first, "Need a second checked Note fixture")
+            peerNote.isNote = true; store.saveCard(peerNote)
             window.setContentSize(NSSize(width: 1320, height: 850))
             await settle()
             let cameraBefore = originalCanvas.cameraViewport
@@ -635,6 +767,7 @@ enum AppSmokeTest {
             guard let focused = findCanvas(in: root), let bounds = focused.canvas.cardBounds[source.id] else { throw SmokeError("No focused Whiteboard Card") }
             checks["notes_show_in_whiteboard_selects_and_focuses_same_card"] = store.mode == .whiteboard
                 && store.selectedCardID == source.id && store.currentBoard?.id == originalBoard.id
+                && store.selectedElementIDs == [source.id]
                 && hypot(focused.visibleWorldCenter.x - bounds.midX, focused.visibleWorldCenter.y - bounds.midY) < 1
             store.setMode(.notes)
             store.createBoard(name: "Another notes project")

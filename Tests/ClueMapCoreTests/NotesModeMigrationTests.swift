@@ -35,8 +35,8 @@ struct NotesModeMigrationTests {
         let directory = try testDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
         let id = UUID()
-        let first = ClueBoard(name: "A", cards: [ClueCard(id: id, header: "First")])
-        let second = ClueBoard(name: "B", cards: [ClueCard(id: id, header: "Second")])
+        let first = ClueBoard(name: "A", cards: [ClueCard(id: id, header: "First", isNote: true)])
+        let second = ClueBoard(name: "B", cards: [ClueCard(id: id, header: "Second", isNote: true)])
         let document = WorkspaceDocument(selectedBoardID: second.id, boards: [first, second], mode: .notes)
         let repository = WorkspaceRepository(directoryURL: directory)
         try await repository.save(document)

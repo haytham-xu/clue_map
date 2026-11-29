@@ -377,7 +377,7 @@ struct FolderTransferTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let moving = ClueCard(header: "Moving note", content: [ContentBlock(kind: .text, text: "Keep the contents")],
             details: [ContentBlock(kind: .text, text: "Keep supporting material")],
-            position: MapPoint(x: -400, y: 200), isDetailsExpanded: true, width: 420, height: 220)
+            position: MapPoint(x: -400, y: 200), isDetailsExpanded: true, width: 420, height: 220, isNote: true)
         let otherA = ClueCard(header: "A other", position: MapPoint(x: 200, y: 200))
         let otherA2 = ClueCard(header: "A other two", position: MapPoint(x: 200, y: 600))
         let edge = Connection(a: moving.id, b: otherA.id, style: .curve, aPort: .right, bPort: .left,
@@ -388,7 +388,7 @@ struct FolderTransferTests {
         var bCards = [ClueCard(header: "B other", position: MapPoint(x: 2_000, y: 700))]
         if collision { bCards.append(ClueCard(id: moving.id, header: "Keep collision target")) }
         let b = ClueBoard(name: "Folder B", cards: bCards, viewport: CanvasViewport(origin: MapPoint(x: 2_000, y: 800)))
-        let c = ClueBoard(name: "Folder C", cards: duplicateInC ? [ClueCard(id: moving.id, header: "Second identity")] : [])
+        let c = ClueBoard(name: "Folder C", cards: duplicateInC ? [ClueCard(id: moving.id, header: "Second identity", isNote: true)] : [])
         let fixture = Fixture(a: a, b: b, c: c)
         let document = WorkspaceDocument(selectedBoardID: a.id, boards: [a, b, c], mode: mode)
         try JSONEncoder().encode(document).write(to: directory.appendingPathComponent(WorkspaceRepository.documentFileName))

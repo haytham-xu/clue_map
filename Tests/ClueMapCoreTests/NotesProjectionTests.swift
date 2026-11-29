@@ -6,9 +6,9 @@ struct NotesProjectionTests {
     @Test func allNotesUsesCompositeOwnerIdentityAndBoardScope() throws {
         let sharedCardID = UUID()
         let a = ClueCard(id: sharedCardID, header: "First Board note", content: [ContentBlock(kind: .text, text: "Alpha context")],
-                         position: MapPoint(x: -600, y: -80), width: 270, height: 210)
+                         position: MapPoint(x: -600, y: -80), width: 270, height: 210, isNote: true)
         let b = ClueCard(id: sharedCardID, header: "Second Board note", content: [ContentBlock(kind: .text, text: "Beta context")],
-                         position: MapPoint(x: 900, y: 250), width: 520, height: 360)
+                         position: MapPoint(x: 900, y: 250), width: 520, height: 360, isNote: true)
         let first = ClueBoard(name: "Project A", cards: [a])
         let second = ClueBoard(name: "Project B", cards: [b])
         let workspace = WorkspaceDocument(selectedBoardID: first.id, boards: [first, second])
@@ -33,7 +33,9 @@ struct NotesProjectionTests {
         let image = ClueCard(header: "", content: [ContentBlock(kind: .image, text: "original-name.png", assetID: imageID)])
         let video = ClueCard(header: "", content: [ContentBlock(kind: .video, text: "original-name.mov", assetID: UUID().uuidString.lowercased() + ".mov")])
         let empty = ClueCard(header: "")
-        let cards = [text, namedLink, bareLink, image, video, empty]
+        let cards = [text, namedLink, bareLink, image, video, empty].map { card in
+            var note = card; note.isNote = true; return note
+        }
         let board = ClueBoard(name: "Untitled material", cards: cards)
         let workspace = WorkspaceDocument(boards: [board])
         let entries = NotesProjection.entries(workspace: workspace)
@@ -65,8 +67,8 @@ struct NotesProjectionTests {
 
     @Test func searchCoversSavedLinksDetailsAndCaseDiacriticsWithoutFetching() {
         let first = ClueCard(header: "DRAFT decision", content: [ContentBlock(kind: .text, text: "Café discussion")],
-                             details: [ContentBlock(kind: .text, text: "A proposal worth remembering")])
-        let second = ClueCard(header: "Resource", content: [ContentBlock(kind: .link, text: "Architecture reference", url: "https://preview.example.test/context?topic=route")])
+                             details: [ContentBlock(kind: .text, text: "A proposal worth remembering")], isNote: true)
+        let second = ClueCard(header: "Resource", content: [ContentBlock(kind: .link, text: "Architecture reference", url: "https://preview.example.test/context?topic=route")], isNote: true)
         let board = ClueBoard(name: "Project", cards: [first, second])
         let workspace = WorkspaceDocument(boards: [board])
         #expect(NotesProjection.entries(workspace: workspace, query: "draft proposal").map { $0.card.id } == [first.id])
@@ -79,10 +81,10 @@ struct NotesProjectionTests {
     }
 
     @Test func titleSortIsNaturalStableAndDoesNotBecomeSpatialLayout() {
-        let a = ClueCard(header: "Note 10", position: MapPoint(x: -500, y: 10))
-        let b = ClueCard(header: "Note 2", position: MapPoint(x: 900, y: -300))
-        let firstTwin = ClueCard(header: "Twin", position: MapPoint(x: 0, y: -500))
-        let secondTwin = ClueCard(header: "Twin", position: MapPoint(x: -900, y: 600))
+        let a = ClueCard(header: "Note 10", position: MapPoint(x: -500, y: 10), isNote: true)
+        let b = ClueCard(header: "Note 2", position: MapPoint(x: 900, y: -300), isNote: true)
+        let firstTwin = ClueCard(header: "Twin", position: MapPoint(x: 0, y: -500), isNote: true)
+        let secondTwin = ClueCard(header: "Twin", position: MapPoint(x: -900, y: 600), isNote: true)
         let first = ClueBoard(name: "First", cards: [a, b, firstTwin])
         let second = ClueBoard(name: "Second", cards: [secondTwin])
         let workspace = WorkspaceDocument(boards: [first, second])

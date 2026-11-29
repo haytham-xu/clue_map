@@ -74,7 +74,7 @@ struct CardEditor: View {
         }
         .onAppear {
             if isNotes, session.draft.header.isEmpty,
-               let block = session.draft.content.first, block.kind == .text, block.text.isEmpty {
+               let block = session.draft.content.first, block.kind == .text || block.kind == .markdown, block.text.isEmpty {
                 focusedBlockID = block.id
             }
         }
@@ -125,6 +125,10 @@ struct CardEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    Toggle("Show in Notes", isOn: $session.draft.isNote)
+                        .toggleStyle(.checkbox).font(.system(size: 12))
+                        .help("Only checked cards appear in Notes.")
+                        .accessibilityIdentifier("clue-map-editor-is-note")
                     if isNotes {
                         TextField("Title", text: $session.draft.header, axis: .vertical)
                             .textFieldStyle(.plain).font(.system(size: 26, weight: .semibold))
@@ -242,7 +246,7 @@ struct CardEditor: View {
             if items.wrappedValue.isEmpty {
                 HStack {
                     Image(systemName: "square.dashed").foregroundStyle(.tertiary)
-                    Text("Insert a block above. Mix text, links, images and videos.").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("Insert a block above. Mix text, Markdown, links, images and videos.").font(.system(size: 12)).foregroundStyle(.secondary)
                     Spacer()
                 }.padding(16).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
             }
@@ -262,6 +266,7 @@ struct CardEditor: View {
                               anchor: ContentInsertionAnchor, atStart: Bool) -> some View {
         BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0, compact: true,
             insertText: { insert(kind: .text, at: anchor, into: items) },
+            insertMarkdown: { insert(kind: .markdown, at: anchor, into: items) },
             insertLink: { insert(kind: .link, at: anchor, into: items) },
             insertImage: { chooseMedia(video: false, isDetails: isDetails, at: anchor) },
             insertVideo: { chooseMedia(video: true, isDetails: isDetails, at: anchor) },
@@ -366,23 +371,24 @@ private struct EditorBlockRow: View {
     }
 
     private var title: String {
-        switch block.kind { case .text: return "Text"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
+        switch block.kind { case .text: return "Text"; case .markdown: return "Markdown"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
     }
     private var symbol: String {
-        switch block.kind { case .text: return "text.alignleft"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }
+        switch block.kind { case .text: return "text.alignleft"; case .markdown: return "textformat"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }
     }
 
     @ViewBuilder private var editor: some View {
         switch block.kind {
-        case .text:
+        case .text, .markdown:
             if isNotes {
-                GrowingNoteTextEditor(text: $block.text, identifier: "clue-map-note-text-" + block.id.uuidString,
+                GrowingNoteTextEditor(text: $block.text, identifier: (block.kind == .markdown ? "clue-map-note-markdown-" : "clue-map-note-text-") + block.id.uuidString,
                     requestsFocus: focusedBlockID.wrappedValue == block.id,
                     didFocus: { focusedBlockID.wrappedValue = block.id })
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                TextEditor(text: $block.text).font(.system(size: 13)).scrollContentBackground(.hidden)
+                TextEditor(text: $block.text).font(block.kind == .markdown ? .system(size: 13, design: .monospaced) : .system(size: 13)).scrollContentBackground(.hidden)
                     .focused(focusedBlockID, equals: block.id)
+                    .accessibilityIdentifier((block.kind == .markdown ? "clue-map-editor-markdown-" : "clue-map-editor-text-") + block.id.uuidString)
                     .frame(minHeight: 75, maxHeight: 120)
                     .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             }
@@ -470,6 +476,7 @@ private struct BlockInsertionBar: View {
     let importing: Bool
     var compact = false
     let insertText: () -> Void
+    let insertMarkdown: () -> Void
     let insertLink: () -> Void
     let insertImage: () -> Void
     let insertVideo: () -> Void
@@ -482,16 +489,16 @@ private struct BlockInsertionBar: View {
                 ViewThatFits(in: .horizontal) {
                     singleRow
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 7) { textButton; linkButton; imageButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { textButton; markdownButton; linkButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { imageButton; videoButton; pasteButton; Spacer(minLength: 0) }
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 7) { textButton; markdownButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { linkButton; imageButton; Spacer(minLength: 0) }
                         HStack(spacing: 7) { videoButton; pasteButton; Spacer(minLength: 0) }
                     }
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 7) { textButton; linkButton; Spacer(minLength: 0) }
-                        HStack(spacing: 7) { imageButton; videoButton; Spacer(minLength: 0) }
-                        HStack(spacing: 7) { pasteButton; Spacer(minLength: 0) }
-                    }
-                    VStack(alignment: .leading, spacing: 7) {
-                        textButton; linkButton; imageButton; videoButton; pasteButton
+                        textButton; markdownButton; linkButton; imageButton; videoButton; pasteButton
                     }
                 }
             } else { singleRow }
@@ -508,13 +515,17 @@ private struct BlockInsertionBar: View {
                 Text(atStart ? "Start" : "Insert here")
                     .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 54, alignment: .leading)
             }
-            textButton; linkButton; imageButton; videoButton; pasteButton
+            textButton; markdownButton; linkButton; imageButton; videoButton; pasteButton
             Spacer(minLength: 0)
         }
     }
     private var textButton: some View {
         EditorActionButton(title: "Text", symbol: "plus", identifier: "clue-map-insert-text",
                            label: "Insert text here", action: insertText).fixedSize()
+    }
+    private var markdownButton: some View {
+        EditorActionButton(title: "Markdown", symbol: "plus", identifier: "clue-map-insert-markdown",
+                           label: "Insert Markdown here", action: insertMarkdown).fixedSize()
     }
     private var linkButton: some View {
         EditorActionButton(title: "Link", symbol: "plus", identifier: "clue-map-insert-link",

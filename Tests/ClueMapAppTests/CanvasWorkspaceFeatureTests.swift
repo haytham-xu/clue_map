@@ -126,7 +126,7 @@ import Testing
         let directory = base.appendingPathComponent(UUID().uuidString)
         let store = AppStore(directoryURL: directory)
         await store.load()
-        let id = try #require(store.createCard(header: "A note"))
+        let id = try #require(store.createCard(header: "A note", isNote: true))
         let reference = NoteID(boardID: try #require(store.currentBoard?.id), cardID: id)
         defer { try? FileManager.default.removeItem(at: directory) }
         try await work(store, reference, directory); await store.flush()

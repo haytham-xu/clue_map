@@ -21,6 +21,10 @@ final class AppStore: ObservableObject {
     @Published var selectedCardID: UUID?
     @Published var selectedConnectionID: UUID?
     @Published var selectedFrameID: UUID?
+    @Published private(set) var selectedElementIDs = Set<UUID>()
+    @Published var cardEditTrigger: CardEditTrigger {
+        didSet { preferences?.set(cardEditTrigger.rawValue, forKey: CardEditTrigger.preferenceKey) }
+    }
     @Published var newConnectionStyle: ConnectionStyle = .polyline
     @Published var newConnectionType: ConnectionType = .free
     @Published var isSidebarCollapsed = false
@@ -39,16 +43,20 @@ final class AppStore: ObservableObject {
     let assets: AssetRepository
     let repository: WorkspaceRepository
     let linkPreviews: LinkPreviewStore
+    private let preferences: UserDefaults?
     private var saveTask: Task<Void, Never>?
     private var pendingImports: [UUID: Task<Void, Never>] = [:]
     private var revision = 0
     private var loadFailed = false
     private var undoManagers: [UUID: UndoManager] = [:]
     private var dragOrigins: [UUID: MapPoint] = [:]
+    private struct ElementMoveOrigin { let boardID: UUID; let positions: [UUID: MapPoint] }
+    private var elementMoveOrigin: ElementMoveOrigin?
     private struct CardResizeOrigin {
         let boardID: UUID
         let width: Double
         let height: Double?
+        let automaticallySizesWidth: Bool
     }
     private var resizeOrigins: [UUID: CardResizeOrigin] = [:]
     private struct ConnectionEditSession {
@@ -64,8 +72,9 @@ final class AppStore: ObservableObject {
         let content: [ContentBlock]
         let details: [ContentBlock]
         let references: String
-        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details; references = card.references }
-        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details; card.references = references }
+        let isNote: Bool
+        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details; references = card.references; isNote = card.isNote }
+        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details; card.references = references; card.isNote = isNote }
     }
     private var noteEditOrigins: [NoteID: NoteContent] = [:]
     private struct GeometryOrigin { var card: ClueCard; var fields: Set<CardGeometryField> }
@@ -99,6 +108,8 @@ final class AppStore: ObservableObject {
         let insertionIndex: Int
         let restoredConnections: [Connection]
         var restoredConnectionIndices: [UUID: Int] = [:]
+        var restoredGroups: [ClueGroup] = []
+        var restoredLayerIndex: Int? = nil
     }
     private struct NotesImportContext {
         let selectedNote: NoteID?
@@ -107,7 +118,9 @@ final class AppStore: ObservableObject {
     }
     private(set) var visibleCenter = MapPoint(x: 0, y: 0)
 
-    init(directoryURL: URL, previewFetcher: any LinkPreviewFetching = LinkPreviewFetcher()) {
+    init(directoryURL: URL, previewFetcher: any LinkPreviewFetching = LinkPreviewFetcher(), preferences: UserDefaults? = UserDefaults.standard) {
+        self.preferences = preferences
+        cardEditTrigger = preferences?.string(forKey: CardEditTrigger.preferenceKey).flatMap(CardEditTrigger.init(rawValue:)) ?? .singleClick
         repository = WorkspaceRepository(directoryURL: directoryURL)
         let assetRepository = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
         assets = assetRepository
@@ -133,7 +146,7 @@ final class AppStore: ObservableObject {
     func endpointName(_ id: UUID) -> String {
         if let card = currentBoard?.cards.first(where: { $0.id == id }) {
             let title = card.header.trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? "Untitled note" : title
+            return title.isEmpty ? (card.isNote ? "Untitled note" : "Untitled card") : title
         }
         let title = currentBoard?.frames.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return title.isEmpty ? "Frame" : title
@@ -148,7 +161,8 @@ final class AppStore: ObservableObject {
 
     var selectedNoteCard: ClueCard? {
         guard let selectedNote else { return nil }
-        return card(for: selectedNote)
+        guard let card = card(for: selectedNote), card.isNote else { return nil }
+        return card
     }
 
     var undoManager: UndoManager {
@@ -241,7 +255,7 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func createCard(at point: MapPoint? = nil, blocks: [ContentBlock] = [], header: String = "") -> UUID? {
+    func createCard(at point: MapPoint? = nil, blocks: [ContentBlock] = [], header: String = "", isNote: Bool = false) -> UUID? {
         guard !isClosing, let board = currentBoard else { return nil }
         let center = point ?? visibleCenter
         let offset = Double(board.cards.count % 5) * 20
@@ -250,7 +264,7 @@ final class AppStore: ObservableObject {
             : 100
         let position = MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset,
                                 y: center.y - initialHalfHeight + offset)
-        let card = ClueCard(header: header, content: blocks, position: position)
+        let card = ClueCard(header: header, content: blocks, position: position, isNote: isNote)
         mutateBoard(action: "Add card") { $0.cards.append(card) }
         selectCard(card.id)
         return card.id
@@ -265,6 +279,7 @@ final class AppStore: ObservableObject {
         endFrameEdit()
         endConnectionEdit()
         selectedCardID = id
+        selectedElementIDs = id.map { currentBoard?.expandedSelection([$0]) ?? [$0] } ?? []
         selectedConnectionID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
@@ -274,6 +289,7 @@ final class AppStore: ObservableObject {
         endFrameEdit(); finishReferencesEditing()
         if selectedConnectionID != id { endConnectionEdit() }
         selectedConnectionID = id
+        selectedElementIDs = []
         selectedCardID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false; isReferencesInspectorVisible = false
         isConnectionInspectorVisible = id != nil
@@ -283,9 +299,143 @@ final class AppStore: ObservableObject {
         endFrameEdit()
         endConnectionEdit()
         selectedCardID = nil
+        selectedElementIDs = []
         selectedConnectionID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
+    }
+
+    func selectElements(_ ids: Set<UUID>) {
+        guard let board = currentBoard else { return }
+        endFrameEdit(); endConnectionEdit()
+        let available = Set(board.cards.map(\.id) + board.frames.map(\.id))
+        selectedElementIDs = board.expandedSelection(ids.intersection(available))
+        selectedCardID = board.cards.first { selectedElementIDs.contains($0.id) }?.id
+        selectedFrameID = selectedCardID == nil ? board.frames.first { selectedElementIDs.contains($0.id) }?.id : nil
+        selectedConnectionID = nil
+        isConnectionInspectorVisible = false
+        isFrameInspectorVisible = false
+    }
+
+    func moveElements(_ positions: [UUID: MapPoint], final: Bool) {
+        guard !isClosing, let board = currentBoard, !positions.isEmpty,
+              positions.values.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              let index = workspace.boards.firstIndex(where: { $0.id == board.id }) else { return }
+        if elementMoveOrigin?.boardID != board.id {
+            for card in board.cards where positions[card.id] != nil {
+                let reference = NoteID(boardID: board.id, cardID: card.id)
+                if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
+            }
+            var originals: [UUID: MapPoint] = [:]
+            for card in board.cards where positions[card.id] != nil { originals[card.id] = card.position }
+            for frame in board.frames where positions[frame.id] != nil { originals[frame.id] = frame.position }
+            elementMoveOrigin = ElementMoveOrigin(boardID: board.id, positions: originals)
+        }
+        var updated = workspace.boards[index]
+        for cardIndex in updated.cards.indices {
+            if let point = positions[updated.cards[cardIndex].id] { updated.cards[cardIndex].position = point }
+        }
+        for frameIndex in updated.frames.indices {
+            if let point = positions[updated.frames[frameIndex].id] { updated.frames[frameIndex].position = point }
+        }
+        workspace.boards[index] = updated
+        if final, let origin = elementMoveOrigin {
+            elementMoveOrigin = nil
+            if origin.positions.contains(where: { positions[$0.key] != $0.value }) {
+                registerElementPositionsUndo(boardID: board.id, positions: origin.positions)
+            }
+            synchronizeMovedCards(in: updated, ids: Set(positions.keys))
+            scheduleSave()
+        }
+    }
+
+    private func synchronizeMovedCards(in board: ClueBoard, ids: Set<UUID>) {
+        for card in board.cards where ids.contains(card.id) {
+            CardDraftSession.synchronizeClosingGeometry(card: card, fields: [.x, .y],
+                namespace: noteNamespace(for: NoteID(boardID: board.id, cardID: card.id)))
+        }
+    }
+
+    private func registerElementPositionsUndo(boardID: UUID, positions: [UUID: MapPoint], route: UndoRoute? = nil) {
+        let manager = manager(for: boardID)
+        let entry = recordUndoRoute(manager: manager, boardID: boardID, existing: route)
+        let standalone = !manager.isUndoing && !manager.isRedoing
+        if standalone { manager.beginUndoGrouping() }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                guard let index = target.workspace.boards.firstIndex(where: { $0.id == boardID }) else { return }
+                var updated = target.workspace.boards[index]
+                var inverse: [UUID: MapPoint] = [:]
+                for cardIndex in updated.cards.indices {
+                    let id = updated.cards[cardIndex].id
+                    if let point = positions[id] { inverse[id] = updated.cards[cardIndex].position; updated.cards[cardIndex].position = point }
+                }
+                for frameIndex in updated.frames.indices {
+                    let id = updated.frames[frameIndex].id
+                    if let point = positions[id] { inverse[id] = updated.frames[frameIndex].position; updated.frames[frameIndex].position = point }
+                }
+                guard !inverse.isEmpty else { return }
+                target.workspace.boards[index] = updated
+                target.synchronizeMovedCards(in: updated, ids: Set(inverse.keys))
+                target.registerElementPositionsUndo(boardID: boardID, positions: inverse, route: entry)
+                target.selectElements(Set(inverse.keys)); target.scheduleSave()
+            }
+        }
+        manager.setActionName("Move selection")
+        if standalone { manager.endUndoGrouping() }
+    }
+
+    func groupSelection() {
+        guard let board = currentBoard, selectedElementIDs.count >= 2 else { return }
+        endFrameEdit(); finishReferencesEditing()
+        let selected = board.expandedSelection(selectedElementIDs)
+        let members = board.orderedElementIDs.filter { selected.contains($0) }
+        guard members.count >= 2 else { return }
+        mutateBoard(action: "Group") { board in
+            board.groups.removeAll { !Set($0.memberIDs).isDisjoint(with: selected) }
+            board.groups.append(ClueGroup(memberIDs: members))
+        }
+        selectElements(selected)
+    }
+
+    func ungroupSelection() {
+        let selected = selectedElementIDs
+        endFrameEdit(); finishReferencesEditing()
+        mutateBoard(action: "Ungroup") { board in
+            board.groups.removeAll { !Set($0.memberIDs).isDisjoint(with: selected) }
+        }
+        selectElements(selected)
+    }
+
+    func changeLayer(_ action: CanvasLayerAction) {
+        guard let board = currentBoard, !selectedElementIDs.isEmpty else { return }
+        endFrameEdit(); finishReferencesEditing()
+        let selected = board.expandedSelection(selectedElementIDs)
+        var order = board.orderedElementIDs
+        switch action {
+        case .bringToFront: order = order.filter { !selected.contains($0) } + order.filter { selected.contains($0) }
+        case .sendToBack: order = order.filter { selected.contains($0) } + order.filter { !selected.contains($0) }
+        case .bringForward:
+            if order.count > 1 {
+                for index in stride(from: order.count - 2, through: 0, by: -1) where selected.contains(order[index]) && !selected.contains(order[index + 1]) { order.swapAt(index, index + 1) }
+            }
+        case .sendBackward:
+            if order.count > 1 {
+                for index in 1..<order.count where selected.contains(order[index]) && !selected.contains(order[index - 1]) { order.swapAt(index, index - 1) }
+            }
+        }
+        mutateBoard(action: action.displayName) { $0.layerOrder = order }
+    }
+
+    func createLinkedCard(from parentID: UUID, at point: MapPoint, size: CGSize? = nil) {
+        guard !isClosing, let parent = currentBoard?.cards.first(where: { $0.id == parentID }) else { return }
+        let card = ClueCard(header: "", position: point, width: size.map { Double($0.width) } ?? Double(ClueCardGeometry.displayWidth(for: parent)),
+                            height: size.map { Double($0.height) } ?? parent.height, isNote: false, automaticallySizesWidth: false)
+        mutateBoard(action: "Add linked card") { board in
+            board.cards.append(card)
+            board.connections.append(Connection(a: parentID, b: card.id, type: .free))
+        }
+        selectCard(card.id)
     }
 
     func editCard(_ id: UUID) {
@@ -314,6 +464,7 @@ final class AppStore: ObservableObject {
             updated.position = board.cards[index].position
             updated.width = board.cards[index].width
             updated.height = board.cards[index].height
+            updated.automaticallySizesWidth = board.cards[index].automaticallySizesWidth
             updated.isDetailsExpanded = ClueCardGeometry.hasDetails(updated) && board.cards[index].isDetailsExpanded
             board.cards[index] = updated
         }
@@ -346,7 +497,7 @@ final class AppStore: ObservableObject {
     }
 
     func selectNote(_ reference: NoteID?) {
-        guard !isClosing, reference.map({ card(for: resolveNoteReference($0)) != nil }) ?? true else { return }
+        guard !isClosing, reference.map({ card(for: resolveNoteReference($0))?.isNote == true }) ?? true else { return }
         guard selectedNote != reference.map(resolveNoteReference) else { return }
         checkpointNoteNavigation()
         let target = reference.map(resolveNoteReference)
@@ -379,6 +530,10 @@ final class AppStore: ObservableObject {
             notesUndoBoardID = reference.boardID
         }
         if final { finishNoteEditing(reference) }
+        if !draft.isNote, selectedNote == reference {
+            finishNoteEditing(reference)
+            repairNoteSelection()
+        }
     }
 
     func finishNoteEditing(_ original: NoteID) {
@@ -426,6 +581,8 @@ final class AppStore: ObservableObject {
         workspace.mode = .whiteboard
         selectedNote = reference
         selectedCardID = reference.cardID
+        selectedElementIDs = currentBoard?.expandedSelection([reference.cardID]) ?? [reference.cardID]
+        selectedFrameID = nil; isFrameInspectorVisible = false; isReferencesInspectorVisible = false
         selectedConnectionID = nil
         isConnectionInspectorVisible = false
         canvasFocusNote = reference
@@ -519,6 +676,8 @@ final class AppStore: ObservableObject {
         CardDraftSession.cancel(cardID: reference.cardID, namespace: noteNamespace(for: destinationReference))
         var source = workspace.boards[sourceIndex]
         var target = workspace.boards[targetIndex]
+        let detachedGroups = source.groups.filter { $0.memberIDs.contains(reference.cardID) }
+        let originalLayerIndex = source.layerOrder.firstIndex(of: reference.cardID)
         let moved = source.cards.remove(at: cardIndex)
         let detached = source.connections.filter { $0.a == moved.id || $0.b == moved.id }
         let detachedIndices = Dictionary(uniqueKeysWithValues: source.connections.enumerated().compactMap { index, edge in
@@ -526,6 +685,18 @@ final class AppStore: ObservableObject {
         })
         source.connections.removeAll { $0.a == moved.id || $0.b == moved.id }
         target.cards.insert(moved, at: min(max(0, delta.insertionIndex), target.cards.count))
+        normalizeBoardElements(&source)
+        var targetOrder = target.layerOrder.filter { $0 != moved.id }
+        if let restoredIndex = delta.restoredLayerIndex {
+            targetOrder.insert(moved.id, at: min(max(0, restoredIndex), targetOrder.count))
+        }
+        target.layerOrder = targetOrder
+        let availableMembers = Set(target.cards.map(\.id) + target.frames.map(\.id))
+        for group in delta.restoredGroups where Set(group.memberIDs).isSubset(of: availableMembers) {
+            let conflicting = target.groups.filter { $0.id != group.id }.contains { !Set($0.memberIDs).isDisjoint(with: group.memberIDs) }
+            guard !conflicting else { continue }
+            target.groups.removeAll { $0.id == group.id }; target.groups.append(group)
+        }
         let cards = Set(target.cards.map(\.id) + target.frames.map(\.id))
         let restoredEdges = delta.restoredConnections.sorted {
             (delta.restoredConnectionIndices[$0.id] ?? Int.max) < (delta.restoredConnectionIndices[$1.id] ?? Int.max)
@@ -549,20 +720,23 @@ final class AppStore: ObservableObject {
         if follow {
             notesUndoBoardID = target.id
             workspace.selectedBoardID = target.id
-            selectedNote = movedReference
+            selectedNote = moved.isNote ? movedReference : nil
             if mode == .whiteboard {
                 selectedCardID = moved.id
+                selectedElementIDs = target.expandedSelection([moved.id])
                 canvasFocusNote = movedReference
             }
             selectedConnectionID = nil
             isConnectionInspectorVisible = false
+            if mode == .notes { repairNoteSelection() }
         }
         if let request = editor, resolveNoteReference(request.reference) == movedReference {
             editor = EditorRequest(id: moved.id, boardID: target.id, card: moved)
         }
         scheduleSave()
         return TransferDelta(from: movedReference, destinationBoardID: source.id,
-                             insertionIndex: cardIndex, restoredConnections: detached, restoredConnectionIndices: detachedIndices)
+                             insertionIndex: cardIndex, restoredConnections: detached, restoredConnectionIndices: detachedIndices,
+                             restoredGroups: detachedGroups, restoredLayerIndex: originalLayerIndex)
     }
 
     private func registerTransferUndo(_ delta: TransferDelta, managerBoardID: UUID, route: UndoRoute? = nil) {
@@ -590,7 +764,7 @@ final class AppStore: ObservableObject {
     }
 
     private func repairNoteSelection() {
-        if let selectedNote, card(for: selectedNote) != nil,
+        if let selectedNote, card(for: selectedNote)?.isNote == true,
            notesShowsAll || selectedNote.boardID == currentBoard?.id { return }
         selectedNote = NotesProjection.entries(workspace: workspace,
             boardID: notesShowsAll ? nil : workspace.selectedBoardID).first?.reference
@@ -621,7 +795,7 @@ final class AppStore: ObservableObject {
         let offset = Double(owner.cards.count % 5) * 20
         let halfHeight = ClueCardGeometry.visibleBlocks(blocks).isEmpty ? Double(ClueCardGeometry.minimumShellHeight) / 2 : 100
         let card = ClueCard(header: header, content: blocks,
-            position: MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset, y: center.y - halfHeight + offset))
+            position: MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset, y: center.y - halfHeight + offset), isNote: true)
         mutateBoard(id: boardID, action: "Add note") { $0.cards.append(card) }
         let reference = NoteID(boardID: boardID, cardID: card.id)
         selectedNote = reference
@@ -677,18 +851,23 @@ final class AppStore: ObservableObject {
         if resizeOrigins[id] == nil {
             let reference = NoteID(boardID: owner.id, cardID: id)
             if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
-            resizeOrigins[id] = CardResizeOrigin(boardID: owner.id, width: card.width, height: card.height)
+            resizeOrigins[id] = CardResizeOrigin(boardID: owner.id, width: card.width, height: card.height, automaticallySizesWidth: card.automaticallySizesWidth)
         }
-        workspace.boards[boardIndex].cards[cardIndex].width = min(ClueCard.widthRange.upperBound, max(ClueCard.widthRange.lowerBound, width))
+        if abs(width - Double(ClueCardGeometry.displayWidth(for: card))) > 0.001 {
+            workspace.boards[boardIndex].cards[cardIndex].width = min(ClueCard.widthRange.upperBound, max(ClueCard.widthRange.lowerBound, width))
+            workspace.boards[boardIndex].cards[cardIndex].automaticallySizesWidth = false
+        }
         workspace.boards[boardIndex].cards[cardIndex].height = height.map {
             min(ClueCard.heightRange.upperBound, max(Double(ClueCardGeometry.minimumHeight(card)), $0))
         }
         if final {
             if let origin = resizeOrigins.removeValue(forKey: id),
-               origin.width != workspace.boards[boardIndex].cards[cardIndex].width || origin.height != workspace.boards[boardIndex].cards[cardIndex].height {
+               origin.width != workspace.boards[boardIndex].cards[cardIndex].width || origin.height != workspace.boards[boardIndex].cards[cardIndex].height
+                || origin.automaticallySizesWidth != workspace.boards[boardIndex].cards[cardIndex].automaticallySizesWidth {
                 var before = workspace.boards[boardIndex]
                 before.cards[cardIndex].width = origin.width
                 before.cards[cardIndex].height = origin.height
+                before.cards[cardIndex].automaticallySizesWidth = origin.automaticallySizesWidth
                 registerUndo(before: before, action: "Resize card")
             }
             let reference = NoteID(boardID: owner.id, cardID: id)
@@ -703,6 +882,9 @@ final class AppStore: ObservableObject {
               let cardIndex = workspace.boards[boardIndex].cards.firstIndex(where: { $0.id == id }) else { return }
         workspace.boards[boardIndex].cards[cardIndex].width = origin.width
         workspace.boards[boardIndex].cards[cardIndex].height = origin.height
+        workspace.boards[boardIndex].cards[cardIndex].automaticallySizesWidth = origin.automaticallySizesWidth
+        CardDraftSession.synchronizeClosingGeometry(card: workspace.boards[boardIndex].cards[cardIndex], fields: [.width, .height],
+            namespace: noteNamespace(for: NoteID(boardID: origin.boardID, cardID: id)))
         scheduleSave()
     }
 
@@ -751,20 +933,20 @@ final class AppStore: ObservableObject {
             if let selectedNote { deleteNote(selectedNote) }
             return
         }
-        if let id = selectedCardID {
-            if let boardID = currentBoard?.id {
-                let reference = NoteID(boardID: boardID, cardID: id)
-                retiredNoteReferences.insert(reference)
-                CardDraftSession.cancel(cardID: id, namespace: noteNamespace(for: reference))
+        let fallback = Set([selectedCardID, selectedFrameID].compactMap { $0 })
+        let ids = currentBoard?.expandedSelection(selectedElementIDs.isEmpty ? fallback : selectedElementIDs) ?? []
+        if !ids.isEmpty {
+            if let board = currentBoard {
+                for card in board.cards where ids.contains(card.id) {
+                    let reference = NoteID(boardID: board.id, cardID: card.id)
+                    retiredNoteReferences.insert(reference)
+                    CardDraftSession.cancel(cardID: card.id, namespace: noteNamespace(for: reference))
+                }
             }
-            mutateBoard(action: "Delete card") { board in
-                board.cards.removeAll { $0.id == id }
-                board.connections.removeAll { $0.a == id || $0.b == id }
-            }
-        } else if let id = selectedFrameID {
-            mutateBoard(action: "Delete frame") { board in
-                board.frames.removeAll { $0.id == id }
-                board.connections.removeAll { $0.a == id || $0.b == id }
+            mutateBoard(action: ids.count > 1 ? "Delete selection" : selectedCardID != nil ? "Delete card" : "Delete frame") { board in
+                board.cards.removeAll { ids.contains($0.id) }
+                board.frames.removeAll { ids.contains($0.id) }
+                board.connections.removeAll { ids.contains($0.a) || ids.contains($0.b) }
             }
         } else if let id = selectedConnectionID {
             mutateBoard(action: "Delete connection") { $0.connections.removeAll { $0.id == id } }
@@ -1051,7 +1233,7 @@ final class AppStore: ObservableObject {
     }
 
     private func applyGeometry(from source: ClueCard, fields: Set<CardGeometryField>, to target: inout ClueCard) {
-        if fields.contains(.width) { target.width = source.width }
+        if fields.contains(.width) { target.width = source.width; target.automaticallySizesWidth = source.automaticallySizesWidth }
         if fields.contains(.height) { target.height = source.height }
         if fields.contains(.x) { target.position.x = source.position.x }
         if fields.contains(.y) { target.position.y = source.position.y }
@@ -1067,7 +1249,8 @@ final class AppStore: ObservableObject {
         }
         updated.width = min(ClueCard.widthRange.upperBound, updated.width)
         if fields.contains(.height) { updated.height = updated.height.map { min(ClueCard.heightRange.upperBound, max(Double(ClueCardGeometry.minimumHeight(draft)), $0)) } }
-        guard updated.width != current.width || updated.height != current.height || updated.position != current.position else { return }
+        guard updated.width != current.width || updated.height != current.height || updated.position != current.position
+                || updated.automaticallySizesWidth != current.automaticallySizesWidth else { return }
         if noteGeometryOrigins[reference] == nil { noteGeometryOrigins[reference] = GeometryOrigin(card: current, fields: fields) }
         else if var origin = noteGeometryOrigins[reference] {
             applyGeometry(from: current, fields: fields.subtracting(origin.fields), to: &origin.card)
@@ -1122,11 +1305,15 @@ final class AppStore: ObservableObject {
     }
     func closeReferencesInspector() { finishReferencesEditing(); isReferencesInspectorVisible = false }
 
-    @discardableResult func createFrame(at point: MapPoint? = nil) -> UUID? {
+    @discardableResult func createFrame(at point: MapPoint? = nil, shape: FrameShape = .rectangle) -> UUID? {
         guard !isClosing, !loadFailed, mode == .whiteboard, currentBoard != nil else { return nil }
         finishReferencesEditing(); endFrameEdit()
         let center = point ?? visibleCenter
-        let frame = ClueFrame(position: MapPoint(x: center.x - ClueFrame.defaultWidth / 2, y: center.y - ClueFrame.defaultHeight / 2))
+        let width = shape == .text ? ClueCard.defaultWidth : ClueFrame.defaultWidth
+        let height = shape == .text ? Double(MapTheme.cardHeaderHeight) : ClueFrame.defaultHeight
+        let frame = ClueFrame(title: shape == .text ? "" : "Frame",
+            position: MapPoint(x: center.x - width / 2, y: center.y - height / 2),
+            width: width, height: height, shape: shape, text: shape == .text ? "Text" : "")
         mutateBoard(action: "Add frame") { $0.frames.append(frame) }
         selectFrame(frame.id)
         return frame.id
@@ -1135,6 +1322,7 @@ final class AppStore: ObservableObject {
     func selectFrame(_ id: UUID?) {
         endConnectionEdit(); endFrameEdit(); finishReferencesEditing()
         selectedFrameID = id; selectedCardID = nil; selectedConnectionID = nil
+        selectedElementIDs = id.map { currentBoard?.expandedSelection([$0]) ?? [$0] } ?? []
         isConnectionInspectorVisible = false; isReferencesInspectorVisible = false; isFrameInspectorVisible = id != nil
     }
     func editFrame(_ id: UUID) { guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }; selectFrame(id) }
@@ -1202,8 +1390,18 @@ final class AppStore: ObservableObject {
         let before = workspace.boards[index]
         mutation(&workspace.boards[index])
         guard before != workspace.boards[index] else { return }
+        normalizeBoardElements(&workspace.boards[index])
         if undoable { registerUndo(before: before, action: action) }
         scheduleSave()
+    }
+
+    private func normalizeBoardElements(_ board: inout ClueBoard) {
+        let available = Set(board.cards.map(\.id) + board.frames.map(\.id))
+        board.layerOrder.removeAll { !available.contains($0) }
+        board.groups = board.groups.compactMap { group in
+            let members = group.memberIDs.filter { available.contains($0) }
+            return members.count >= 2 ? ClueGroup(id: group.id, memberIDs: members) : nil
+        }
     }
 
     private func registerUndo(before: ClueBoard, action: String, route: UndoRoute? = nil, expectedCardIDs: Set<UUID>? = nil) {
@@ -1247,6 +1445,7 @@ final class AppStore: ObservableObject {
                 restored.connections.append(edge)
             }
         }
+        normalizeBoardElements(&restored)
         registerUndo(before: current, action: action, route: route, expectedCardIDs: cardIDs)
         workspace.boards[index] = restored
         for card in restored.cards {

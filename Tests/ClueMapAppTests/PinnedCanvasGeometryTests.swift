@@ -535,7 +535,7 @@ import Testing
             cardContent: { card, selected in
                 AnyView(ClueCardView(card: card, selected: selected, assets: assets, edit: {},
                     toggleDetails: {}, openLink: { _ in }, openImage: { _ in }))
-            }, newConnectionType: type)
+            }, newConnectionType: type, editTrigger: .doubleClick)
     }
 
     @MainActor private func offscreenWindow(_ surface: NSView) -> NSWindow {

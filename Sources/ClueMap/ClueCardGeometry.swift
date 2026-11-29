@@ -6,6 +6,42 @@ import ClueMapCore
 enum ClueCardGeometry {
     static let detailsGap: CGFloat = 24
     static let minimumShellHeight: CGFloat = 44
+    static let maximumAutomaticWidth: CGFloat = 640
+    private static let automaticTextWidthFactor: CGFloat = 18
+
+    /// Render-only sizing leaves an intentional small/manual width untouched.
+    /// Longer text uses a wider reading column before growing vertically.
+    static func displayWidth(for card: ClueCard) -> CGFloat {
+        guard card.automaticallySizesWidth else { return CGFloat(card.width) }
+        let count = visibleBlocks(card.content).reduce(0) { result, block in
+            switch block.kind {
+            case .text, .markdown: result + block.text.count
+            case .link: result + block.text.count
+            case .image, .video: result
+            }
+        }
+        let readingWidth = sqrt(CGFloat(count)) * automaticTextWidthFactor
+        return max(CGFloat(card.width), min(maximumAutomaticWidth, readingWidth.rounded(.up)))
+    }
+
+    static func displayCard(_ card: ClueCard) -> ClueCard {
+        var value = card
+        value.width = Double(displayWidth(for: card))
+        return value
+    }
+
+    static func hasNaturallySizedContent(_ card: ClueCard) -> Bool {
+        let blocks = visibleBlocks(card.content)
+        return !blocks.isEmpty && !(blocks.count == 1 && (blocks[0].kind == .image || blocks[0].kind == .video))
+    }
+
+    /// Header-only/manual and single-media shells do not need hosting feedback.
+    /// A fractional manual height is preserved without intrinsic-size rounding.
+    static func fixedShellHeight(_ card: ClueCard) -> CGFloat? {
+        guard !hasNaturallySizedContent(card) else { return nil }
+        return card.height.map { max(minimumHeight(card), CGFloat($0)) }
+            ?? (visibleBlocks(card.content).isEmpty ? minimumHeight(card) : nil)
+    }
 
     static func hasHeader(_ card: ClueCard) -> Bool {
         !card.header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -14,7 +50,7 @@ enum ClueCardGeometry {
     static func visibleBlocks(_ blocks: [ContentBlock]) -> [ContentBlock] {
         blocks.filter { block in
             switch block.kind {
-            case .text: !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .text, .markdown: !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .link: !block.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .image, .video: block.assetID != nil
             }

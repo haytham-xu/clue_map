@@ -34,10 +34,10 @@ struct ClueCardView: View {
     private var hasDetails: Bool { ClueCardGeometry.hasDetails(card) }
     private var cornerRadius: CGFloat { min(MapTheme.cardCorner, max(0, CGFloat(card.width) / 2)) * scale }
     private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
-    private var manualHeight: CGFloat? { card.height.map { max(CGFloat($0), ClueCardGeometry.minimumHeight(card)) * scale } }
+    private var fixedShellHeight: CGFloat? { ClueCardGeometry.fixedShellHeight(card).map { $0 * scale } }
     private var contentPadding: CGFloat { (mediaOnly ? MapTheme.imageCardPadding : MapTheme.cardPadding) * scale }
     private var manualContentHeight: CGFloat? {
-        manualHeight.map { height in
+        fixedShellHeight.map { height in
             let header = hasHeader ? MapTheme.cardHeaderHeight * scale : 0
             let details = hasDetails ? 34 * scale : 0
             let separators = (hasHeader ? 0.7 : 0) + (hasDetails ? 0.7 : 0)
@@ -62,8 +62,9 @@ struct ClueCardView: View {
             if hasHeader {
                 HStack(spacing: 9 * scale) {
                     Circle().fill(MapTheme.accent.opacity(0.75)).frame(width: 6 * scale, height: 6 * scale)
-                    Text(card.header)
+                    Text(verbatim: card.header)
                         .font(.system(size: 14 * scale, weight: .semibold)).lineLimit(1)
+                        .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.horizontal, MapTheme.cardPadding * scale).frame(height: MapTheme.cardHeaderHeight * scale)
@@ -77,8 +78,8 @@ struct ClueCardView: View {
                 disclosureRow
             }
         }
-        .frame(width: CGFloat(card.width) * scale, height: manualHeight, alignment: .top)
-        .frame(minHeight: ClueCardGeometry.minimumShellHeight * scale)
+        .frame(width: CGFloat(card.width) * scale, height: fixedShellHeight, alignment: .top)
+        .frame(minHeight: max(ClueCardGeometry.minimumHeight(card), CGFloat(card.height ?? 0)) * scale, alignment: .top)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay {
@@ -90,17 +91,10 @@ struct ClueCardView: View {
     }
 
     @ViewBuilder private var contentBody: some View {
-        if let height = manualContentHeight {
-            if contentBlocks.count == 1, let block = contentBlocks.first, block.kind == .image || block.kind == .video {
-                blockView(block, mediaHeight: max(scale, height - contentPadding * 2))
-                    .padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12 * scale) {
-                        ForEach(contentBlocks) { block in blockView(block) }
-                    }.padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
-                }.frame(height: height)
-            }
+        if let height = manualContentHeight, contentBlocks.count == 1, let block = contentBlocks.first,
+           block.kind == .image || block.kind == .video {
+            blockView(block, mediaHeight: max(scale, height - contentPadding * 2))
+                .padding(contentPadding).frame(maxWidth: .infinity, alignment: .leading)
         } else {
             VStack(alignment: .leading, spacing: 12 * scale) {
                 ForEach(contentBlocks) { block in blockView(block) }
@@ -147,10 +141,13 @@ struct ClueCardView: View {
         switch block.kind {
         case .text:
             if !block.text.isEmpty {
-                Text(block.text).font(.system(size: 13 * scale)).lineSpacing(4 * scale)
+                Text(verbatim: block.text).font(.system(size: 13 * scale)).lineSpacing(4 * scale)
                     .foregroundStyle(.primary.opacity(0.80)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
+        case .markdown:
+            MarkdownBlockView(source: block.text, fontSize: 13, scale: scale)
+                .foregroundStyle(.primary.opacity(0.80))
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)

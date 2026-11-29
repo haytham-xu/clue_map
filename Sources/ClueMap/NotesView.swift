@@ -66,6 +66,7 @@ struct NotesView: View {
                     Image(systemName: query.isEmpty ? "doc.text" : "magnifyingglass").font(.system(size: 24, weight: .light))
                     Text(query.isEmpty ? "No notes yet" : "No matching notes").font(.system(size: 12, weight: .medium))
                     if !query.isEmpty { Text("Try a different search.").font(.system(size: 11)) }
+                    else { Text("Check Show in Notes in a card's editor, or create a new note.").font(.system(size: 11)).multilineTextAlignment(.center) }
                 }.foregroundStyle(.secondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: Binding<NoteID?>(get: { store.selectedNote }, set: { selection in

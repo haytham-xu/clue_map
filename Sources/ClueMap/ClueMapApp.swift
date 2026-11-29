@@ -38,7 +38,8 @@ struct ClueMapApp: App {
         let options = LaunchOptions.current()
         self.options = options
         let previewFetcher: any LinkPreviewFetching = options.smokeTest ? PreviewSmokeFetcher() : LinkPreviewFetcher()
-        _store = StateObject(wrappedValue: AppStore(directoryURL: options.directoryURL, previewFetcher: previewFetcher))
+        _store = StateObject(wrappedValue: AppStore(directoryURL: options.directoryURL, previewFetcher: previewFetcher,
+                                                  preferences: options.smokeTest ? nil : UserDefaults.standard))
     }
 
     var body: some Scene {
@@ -88,6 +89,7 @@ struct ClueMapApp: App {
                         (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil) || store.editor != nil)
             }
         }
+        Settings { SettingsView(store: store).tint(MapTheme.accent) }
     }
 }
 

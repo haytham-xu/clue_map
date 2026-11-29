@@ -121,6 +121,22 @@ public actor WorkspaceRepository {
             guard Set(endpointIDs).count == endpointIDs.count else {
                 throw WorkspaceRepositoryError.invalidDocument("duplicate container identifiers")
             }
+            let availableElements = Set(endpointIDs)
+            guard Set(board.layerOrder).count == board.layerOrder.count,
+                  board.layerOrder.allSatisfy({ availableElements.contains($0) }) else {
+                throw WorkspaceRepositoryError.invalidDocument("invalid element layer order")
+            }
+            var groupIDs = Set<UUID>()
+            var groupedElements = Set<UUID>()
+            for group in board.groups {
+                let members = Set(group.memberIDs)
+                guard groupIDs.insert(group.id).inserted, !availableElements.contains(group.id),
+                      members.count >= 2, members.count == group.memberIDs.count,
+                      members.isSubset(of: availableElements), groupedElements.isDisjoint(with: members) else {
+                    throw WorkspaceRepositoryError.invalidDocument("invalid or overlapping element group")
+                }
+                groupedElements.formUnion(members)
+            }
             guard board.viewport.origin.x.isFinite, board.viewport.origin.y.isFinite,
                   board.viewport.magnification.isFinite, board.viewport.magnification > 0 else {
                 throw WorkspaceRepositoryError.invalidDocument("invalid viewport")
@@ -148,6 +164,10 @@ public actor WorkspaceRepository {
                 }
                 guard frame.appearance.isValid else {
                     throw WorkspaceRepositoryError.invalidDocument("invalid frame appearance")
+                }
+                guard (frame.fillColor?.isValid ?? true), frame.fillOpacity.isFinite,
+                      (0...1).contains(frame.fillOpacity) else {
+                    throw WorkspaceRepositoryError.invalidDocument("invalid frame fill")
                 }
             }
             var connectionIDs = Set<UUID>()

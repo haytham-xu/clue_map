@@ -11,7 +11,7 @@ public struct MapPoint: Codable, Equatable, Sendable {
 }
 
 public enum ContentKind: String, Codable, CaseIterable, Sendable {
-    case text, link, image, video
+    case text, markdown, link, image, video
 }
 
 public enum LinkDisplayMode: String, Codable, CaseIterable, Sendable {
@@ -67,12 +67,17 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public var height: Double?
     /// Source notes are edited separately and never appear on the canvas shell.
     public var references: String
+    /// Only explicitly marked Cards participate in the Notes collection.
+    public var isNote: Bool
+    /// New Cards may grow to a readable width; explicit resizing opts out.
+    public var automaticallySizesWidth: Bool
 
     public init(
         id: UUID = UUID(), header: String, content: [ContentBlock] = [],
         details: [ContentBlock] = [], position: MapPoint = MapPoint(),
         isDetailsExpanded: Bool = false, width: Double = ClueCard.defaultWidth,
-        height: Double? = nil, references: String = ""
+        height: Double? = nil, references: String = "", isNote: Bool = false,
+        automaticallySizesWidth: Bool = true
     ) {
         self.id = id
         self.header = header
@@ -83,10 +88,12 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         self.width = width
         self.height = height
         self.references = references
+        self.isNote = isNote
+        self.automaticallySizesWidth = automaticallySizesWidth
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, header, content, details, position, isDetailsExpanded, width, height, references
+        case id, header, content, details, position, isDetailsExpanded, width, height, references, isNote, automaticallySizesWidth
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,6 +107,9 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         width = try values.decode(Double.self, forKey: .width)
         height = try values.decodeIfPresent(Double.self, forKey: .height)
         references = try values.decodeIfPresent(String.self, forKey: .references) ?? ""
+        isNote = try values.decodeIfPresent(Bool.self, forKey: .isNote) ?? false
+        // Existing widths stay exactly as saved until the user opts into growth.
+        automaticallySizesWidth = try values.decodeIfPresent(Bool.self, forKey: .automaticallySizesWidth) ?? false
     }
 }
 
@@ -203,8 +213,21 @@ public struct ConnectionAppearance: Codable, Equatable, Sendable {
     }
 }
 
-/// A hollow classification rectangle. Its bounds can anchor connections but
-/// its interior remains open to cards, pointer events and routed lines.
+public enum FrameShape: String, Codable, CaseIterable, Sendable {
+    case rectangle, roundedRectangle, ellipse, diamond, text
+
+    public var displayName: String {
+        switch self {
+        case .rectangle: "Rectangle"
+        case .roundedRectangle: "Rounded rectangle"
+        case .ellipse: "Ellipse"
+        case .diamond: "Diamond"
+        case .text: "Text"
+        }
+    }
+}
+
+/// A connectable classification shape, optionally filled or text-only.
 public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public static let defaultWidth: Double = 640
     public static let defaultHeight: Double = 400
@@ -216,16 +239,61 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var width: Double
     public var height: Double
     public var appearance: ConnectionAppearance
+    public var shape: FrameShape
+    public var text: String
+    public var fillColor: ConnectionColor?
+    public var fillOpacity: Double
 
     public init(id: UUID = UUID(), title: String = "Frame", position: MapPoint = MapPoint(),
                 width: Double = ClueFrame.defaultWidth, height: Double = ClueFrame.defaultHeight,
-                appearance: ConnectionAppearance = ClueFrame.defaultAppearance) {
+                appearance: ConnectionAppearance = ClueFrame.defaultAppearance,
+                shape: FrameShape = .rectangle, text: String = "",
+                fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15) {
         self.id = id
         self.title = title
         self.position = position
         self.width = width
         self.height = height
         self.appearance = appearance
+        self.shape = shape
+        self.text = text
+        self.fillColor = fillColor
+        self.fillOpacity = fillOpacity
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        position = try values.decode(MapPoint.self, forKey: .position)
+        width = try values.decode(Double.self, forKey: .width)
+        height = try values.decode(Double.self, forKey: .height)
+        appearance = try values.decode(ConnectionAppearance.self, forKey: .appearance)
+        shape = try values.decodeIfPresent(FrameShape.self, forKey: .shape) ?? .rectangle
+        text = try values.decodeIfPresent(String.self, forKey: .text) ?? ""
+        fillColor = try values.decodeIfPresent(ConnectionColor.self, forKey: .fillColor)
+        fillOpacity = try values.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.15
+    }
+
+    public var isValid: Bool {
+        position.x.isFinite && position.y.isFinite && width.isFinite && width > 0
+            && height.isFinite && height > 0 && appearance.isValid
+            && (fillColor?.isValid ?? true) && fillOpacity.isFinite && (0...1).contains(fillOpacity)
+    }
+}
+
+/// Flat membership keeps dragging and Undo over existing elements unambiguous.
+public struct ClueGroup: Identifiable, Codable, Equatable, Sendable {
+    public var id: UUID
+    public var memberIDs: [UUID]
+
+    public init(id: UUID = UUID(), memberIDs: [UUID]) {
+        self.id = id
+        self.memberIDs = memberIDs
     }
 }
 
@@ -332,11 +400,15 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
     public var viewport: CanvasViewport
     public var references: String
     public var frames: [ClueFrame]
+    public var groups: [ClueGroup]
+    /// Back-to-front element IDs, independent of the Cards' stored Notes order.
+    public var layerOrder: [UUID]
 
     public init(
         id: UUID = UUID(), name: String, cards: [ClueCard] = [],
         connections: [Connection] = [], viewport: CanvasViewport = CanvasViewport(),
-        references: String = "", frames: [ClueFrame] = []
+        references: String = "", frames: [ClueFrame] = [],
+        groups: [ClueGroup] = [], layerOrder: [UUID] = []
     ) {
         self.id = id
         self.name = name
@@ -345,9 +417,11 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
         self.viewport = viewport
         self.references = references
         self.frames = frames
+        self.groups = groups
+        self.layerOrder = layerOrder
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, cards, connections, viewport, references, frames }
+    private enum CodingKeys: String, CodingKey { case id, name, cards, connections, viewport, references, frames, groups, layerOrder }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -358,6 +432,26 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
         viewport = try values.decode(CanvasViewport.self, forKey: .viewport)
         references = try values.decodeIfPresent(String.self, forKey: .references) ?? ""
         frames = try values.decodeIfPresent([ClueFrame].self, forKey: .frames) ?? []
+        groups = try values.decodeIfPresent([ClueGroup].self, forKey: .groups) ?? []
+        layerOrder = try values.decodeIfPresent([UUID].self, forKey: .layerOrder)
+            ?? frames.map(\.id) + cards.map(\.id)
+    }
+
+    /// Includes new elements without allowing stale or duplicate IDs to render.
+    public var orderedElementIDs: [UUID] {
+        let fallback = frames.map(\.id) + cards.map(\.id)
+        let available = Set(fallback)
+        var included = Set<UUID>()
+        return (layerOrder + fallback).filter { available.contains($0) && included.insert($0).inserted }
+    }
+
+    public func expandedSelection(_ ids: Set<UUID>) -> Set<UUID> {
+        let available = Set(cards.map(\.id) + frames.map(\.id))
+        var selection = ids.intersection(available)
+        for group in groups where !selection.isDisjoint(with: group.memberIDs) {
+            selection.formUnion(group.memberIDs.filter { available.contains($0) })
+        }
+        return selection
     }
 }
 
@@ -370,7 +464,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 10
+    public static let currentSchemaVersion = 11
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

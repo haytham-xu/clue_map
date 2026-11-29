@@ -7,7 +7,7 @@ enum DemoWorkspace {
         let imageID = try assets.importImage(data: illustration())
         let a = ClueCard(header: "The real need", content: [
             ContentBlock(kind: .text, text: "Bring scattered text, links and images together.\n\nSee the content and how it connects.")
-        ], details: [ContentBlock(kind: .text, text: "From a planning discussion. Keep the main content concise and put supporting notes in details.")], position: MapPoint(x: 70, y: 75))
+        ], details: [ContentBlock(kind: .text, text: "From a planning discussion. Keep the main content concise and put supporting notes in details.")], position: MapPoint(x: 70, y: 75), isNote: true)
         let b = ClueCard(header: "Ideas and references", content: [
             ContentBlock(kind: .text, text: "Connect ideas with simple lines, like a clue wall."),
             ContentBlock(kind: .link, text: "Reference", url: "https://example.com")
@@ -26,7 +26,7 @@ enum DemoWorkspace {
             Connection(a: c.id, b: d.id, aPort: .right, bPort: .left),
             Connection(a: a.id, b: d.id, aPort: .right, bPort: .left)
         ], viewport: CanvasViewport(origin: MapPoint(x: 490, y: 365)))
-        let note = ClueCard(header: "A different project", content: [ContentBlock(kind: .text, text: "This board is saved separately. Start another task here.")], position: MapPoint(x: 140, y: 140))
+        let note = ClueCard(header: "A different project", content: [ContentBlock(kind: .text, text: "This board is saved separately. Start another task here.")], position: MapPoint(x: 140, y: 140), isNote: true)
         let projectB = ClueBoard(name: "Project B", cards: [note], viewport: CanvasViewport(origin: MapPoint(x: 300, y: 220)))
         return WorkspaceDocument(selectedBoardID: projectA.id, boards: [projectA, projectB])
     }

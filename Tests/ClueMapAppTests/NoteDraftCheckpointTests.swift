@@ -11,7 +11,7 @@ extension CardDraftSessionTests {
         var aCheckpoints = 0
         var bCheckpoints = 0
         let block = ContentBlock(kind: .text, text: "Before Undo")
-        let card = ClueCard(header: "Same card ID", content: [block])
+        let card = ClueCard(header: "Same card ID", content: [block], isNote: true)
         let aNamespace = UUID().uuidString + "#A"
         let bNamespace = UUID().uuidString + "#B"
         let a = CardDraftSession.reusable(card: card, namespace: aNamespace, reportError: { _ in },
@@ -41,7 +41,7 @@ extension CardDraftSessionTests {
         var final: [ClueCard] = []
         let text = ContentBlock(kind: .text, text: "Useful content")
         let blank = ContentBlock(kind: .text, text: " ")
-        let session = CardDraftSession(card: ClueCard(header: "  Visible title  ", content: [text, blank]),
+        let session = CardDraftSession(card: ClueCard(header: "  Visible title  ", content: [text, blank], isNote: true),
             checkpoint: { checkpoints.append($0) }, save: { final.append($0) })
         session.checkpoint()
         #expect(checkpoints.count == 1 && checkpoints[0].header == "Visible title")
@@ -66,7 +66,7 @@ extension CardDraftSessionTests {
         var updatedCheckpoints: [ClueCard] = []
         var savedA: [ClueCard] = []
         var savedB: [ClueCard] = []
-        let card = ClueCard(header: "Shared ID")
+        let card = ClueCard(header: "Shared ID", isNote: true)
         let aNamespace = UUID().uuidString
         let bNamespace = UUID().uuidString
         let a = CardDraftSession.reusable(card: card, namespace: aNamespace, reportError: { _ in },
@@ -94,7 +94,7 @@ extension CardDraftSessionTests {
     @Test @MainActor func noteUndoReloadPreservesPendingImportAndFinalDestination() {
         var final: [ClueCard] = []
         let block = ContentBlock(kind: .text, text: "Before")
-        let card = ClueCard(header: "Original", content: [block])
+        let card = ClueCard(header: "Original", content: [block], isNote: true)
         let session = CardDraftSession(card: card, checkpoint: { _ in }, save: { final.append($0) })
         let anchor = ContentInsertionAnchor.after(block.id, in: session.draft.content)
         #expect(session.beginImport())

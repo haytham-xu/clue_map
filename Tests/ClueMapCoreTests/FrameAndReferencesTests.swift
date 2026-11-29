@@ -25,7 +25,7 @@ struct FrameAndReferencesTests {
         let repository = WorkspaceRepository(directoryURL: directory)
         try originalBytes.write(to: repository.documentURL)
         let loaded = try #require(try await repository.load())
-        #expect(loaded.schemaVersion == 10 && loaded.mode == .notes)
+        #expect(loaded.schemaVersion == WorkspaceDocument.currentSchemaVersion && loaded.mode == .notes)
         #expect(loaded.boards == [board])
         #expect(loaded.boards[0].references.isEmpty && loaded.boards[0].frames.isEmpty)
         #expect(loaded.boards[0].cards.allSatisfy { $0.references.isEmpty })
@@ -37,7 +37,7 @@ struct FrameAndReferencesTests {
     @Test func referencesFramesAndAllEndpointKindsRoundTripWithoutBecomingNotes() async throws {
         let directory = try testDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let note = ClueCard(header: "Reference owner", references: "[1] Source article\n[2] Wiki context\n")
+        let note = ClueCard(header: "Reference owner", references: "[1] Source article\n[2] Wiki context\n", isNote: true)
         let first = ClueFrame(title: "Evidence", position: MapPoint(x: -500, y: -240), width: 860, height: 540,
                               appearance: ConnectionAppearance(width: 3, opacity: 0.45, pattern: .longDashed))
         let second = ClueFrame(title: "Other evidence", position: MapPoint(x: 800, y: 20))

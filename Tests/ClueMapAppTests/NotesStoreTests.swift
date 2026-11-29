@@ -299,14 +299,14 @@ struct NotesStoreTests {
         let sharedID = UUID()
         let aCard = ClueCard(id: sharedID, header: "Shared A", content: [ContentBlock(kind: .text, text: "Keep A text")],
             details: [ContentBlock(kind: .text, text: "A supporting note")], position: MapPoint(x: -700, y: 180),
-            isDetailsExpanded: true, width: 420, height: 210)
+            isDetailsExpanded: true, width: 420, height: 210, isNote: true)
         let mate = ClueCard(header: "A linked clue", position: MapPoint(x: 200, y: 180))
         let a = ClueBoard(name: "Project A", cards: [aCard, mate],
             connections: [Connection(a: aCard.id, b: mate.id, aPort: .right, bPort: .left)],
             viewport: CanvasViewport(origin: MapPoint(x: -300, y: 200), magnification: 0.85))
         let bCard = ClueCard(id: sharedID, header: "Shared B", content: [ContentBlock(kind: .text, text: "Keep B text")],
             details: [ContentBlock(kind: .text, text: "B supporting note")], position: MapPoint(x: 3_100, y: -2_000),
-            width: 360, height: 180)
+            width: 360, height: 180, isNote: true)
         let b = ClueBoard(name: "Project B", cards: [bCard],
             viewport: CanvasViewport(origin: MapPoint(x: 3_400, y: -1_900), magnification: 1.3))
         let fixture = Fixture(a: a, b: b)

@@ -45,6 +45,7 @@ public enum NotesProjection {
         let terms = query.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         let entries = workspace.boards.filter { boardID == nil || $0.id == boardID }.flatMap { board in
             board.cards.compactMap { card -> NoteListEntry? in
+                guard card.isNote else { return nil }
                 let searchable = searchText(for: card)
                 guard terms.allSatisfy({ term in
                     searchable.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
@@ -64,7 +65,7 @@ public enum NotesProjection {
         if let header = nonempty(card.header) { return compact(header) }
         let body = visibleBlocks(card.content)
         let candidates = body.isEmpty ? visibleBlocks(card.details) : body
-        if let text = candidates.first(where: { $0.kind == .text }),
+        if let text = candidates.first(where: { $0.kind == .text || $0.kind == .markdown }),
            let line = text.text.split(whereSeparator: { $0.isNewline }).first(where: { nonempty(String($0)) != nil }) {
             return String(compact(String(line)).prefix(100))
         }
@@ -82,7 +83,7 @@ public enum NotesProjection {
         let candidates = content.isEmpty ? visibleBlocks(card.details) : content
         let pieces = candidates.compactMap { block -> String? in
             switch block.kind {
-            case .text: return nonempty(block.text).map(compact)
+            case .text, .markdown: return nonempty(block.text).map(compact)
             case .link: return nonempty(block.text).map(compact) ?? host(block.url) ?? "Link"
             case .image: return "Image"
             case .video: return "Video"
@@ -94,7 +95,7 @@ public enum NotesProjection {
     private static func searchText(for card: ClueCard) -> String {
         let text = (card.content + card.details).flatMap { block -> [String] in
             switch block.kind {
-            case .text: return [block.text]
+            case .text, .markdown: return [block.text]
             case .link: return [block.text, block.url]
             case .image, .video: return []
             }
@@ -105,7 +106,7 @@ public enum NotesProjection {
     private static func visibleBlocks(_ blocks: [ContentBlock]) -> [ContentBlock] {
         blocks.filter { block in
             switch block.kind {
-            case .text: nonempty(block.text) != nil
+            case .text, .markdown: nonempty(block.text) != nil
             case .link: nonempty(block.text) != nil || nonempty(block.url) != nil
             case .image, .video: block.assetID != nil
             }

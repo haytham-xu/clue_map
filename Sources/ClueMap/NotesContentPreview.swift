@@ -71,6 +71,8 @@ struct NotesContentPreview: View {
             Text(verbatim: block.text).font(.system(size: 15)).lineSpacing(5)
                 .foregroundStyle(.primary).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        case .markdown:
+            MarkdownBlockView(source: block.text, fontSize: 15).foregroundStyle(.primary)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)

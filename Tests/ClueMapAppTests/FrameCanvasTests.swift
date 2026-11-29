@@ -115,7 +115,7 @@ import Testing
     @Test func tinyCardsKeepExactWidthNearestChosenPortsAndCornerResizing() async throws {
         _ = NSApplication.shared
         let thin = ClueCard(header: "Thin", content: [ContentBlock(kind: .text, text: "Small card")],
-                            position: MapPoint(x: -160, y: -70), width: 8, height: 140)
+                            position: MapPoint(x: -160, y: -70), width: 8, height: 140, automaticallySizesWidth: false)
         let target = ClueCard(header: "Target", position: MapPoint(x: 200, y: -70), width: 200, height: 140)
         let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1000, height: 800))
         let window = makeWindow(surface); defer { window.close() }
@@ -127,6 +127,7 @@ import Testing
             editCard: { _ in edits += 1 }))
         try await settle(surface)
         #expect(surface.canvas.cardBounds[thin.id]?.width == 8)
+        let startingHeight = try #require(surface.canvas.cardBounds[thin.id]?.height)
         let start = try #require(surface.canvas.portPoint(for: thin.id, port: .left))
         let end = try #require(surface.canvas.portPoint(for: target.id, port: .left))
         surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
@@ -146,7 +147,7 @@ import Testing
         surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: corner, surface: surface, window: window))
         surface.canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: resized, surface: surface, window: window))
         surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: resized, surface: surface, window: window))
-        #expect(size?.0 == 48 && size?.1 == 160)
+        #expect(size?.0 == 48 && size?.1 == Double(startingHeight + 20))
     }
 
     @Test func framePaintChangesKeepReadyRoutesWhileFrameMovementUpdatesEndpoints() async throws {
@@ -192,7 +193,7 @@ import Testing
                 resizeCard: resizeCard, selectFrame: frameSelection, moveFrame: moveFrame, resizeFrame: resizeFrame),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
                 edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) },
-            newConnectionType: type, selectedFrameID: selectedFrame)
+            newConnectionType: type, selectedFrameID: selectedFrame, editTrigger: .doubleClick)
     }
 
     private func makeWindow(_ surface: NSView) -> NSWindow {
