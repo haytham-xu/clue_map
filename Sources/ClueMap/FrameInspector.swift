@@ -15,8 +15,7 @@ struct FrameInspector: View {
             if let frame = store.currentFrame {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        TextField("Frame name", text: binding(\.title, fallback: frame.title))
-                            .textFieldStyle(.roundedBorder).accessibilityIdentifier("clue-map-frame-title")
+                        nameSection(frame)
                         Picker("Shape", selection: binding(\.shape, fallback: frame.shape)) {
                             ForEach(FrameShape.allCases, id: \.self) { Text($0.displayName).tag($0) }
                         }.accessibilityIdentifier("clue-map-frame-shape")
@@ -80,6 +79,56 @@ struct FrameInspector: View {
         }.background(Color(nsColor: .windowBackgroundColor)).accessibilityIdentifier("clue-map-frame-inspector")
             .onDisappear { store.endFrameEdit() }
     }
+
+    private func nameSection(_ frame: ClueFrame) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Name").font(.system(size: 12, weight: .medium))
+            NativeNameField(text: binding(\.title, fallback: frame.title), identifier: "clue-map-frame-title",
+                            placeholder: "Frame name (optional)").frame(height: 24)
+            Text("Name position").font(.system(size: 12, weight: .medium))
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                GridRow {
+                    titlePositionButton(.topLeft, frame: frame)
+                    titlePositionButton(.topCenter, frame: frame)
+                    titlePositionButton(.topRight, frame: frame)
+                }
+                GridRow {
+                    titlePositionButton(.bottomLeft, frame: frame)
+                    titlePositionButton(.bottomCenter, frame: frame)
+                    titlePositionButton(.bottomRight, frame: frame)
+                }
+            }
+            Text("Name placement").font(.system(size: 12, weight: .medium))
+            Picker("Name placement", selection: binding(\.titlePlacement, fallback: frame.titlePlacement)) {
+                ForEach(FrameTitlePlacement.allCases, id: \.self) { placement in
+                    Text(placement.displayName).tag(placement)
+                }
+            }.pickerStyle(.segmented).labelsHidden()
+                .accessibilityIdentifier("clue-map-frame-title-placement")
+        }
+    }
+
+    private func titlePositionButton(_ position: FrameTitlePosition, frame: ClueFrame) -> some View {
+        let selected = frame.titlePosition == position
+        return VStack(spacing: 4) {
+                FrameNamePositionIcon(position: position, placement: frame.titlePlacement)
+                    .frame(width: 40, height: 32).accessibilityHidden(true)
+                Text(position.displayName).font(.system(size: 10)).lineLimit(1)
+            }.padding(.vertical, 6).frame(maxWidth: .infinity)
+                .foregroundStyle(selected ? MapTheme.accent : Color.secondary)
+                .background(selected ? MapTheme.accent.opacity(0.12) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? MapTheme.accent.opacity(0.4) : Color.clear, lineWidth: 1))
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+                .overlay(NativePropertyButton(identifier: "clue-map-frame-title-position-" + position.rawValue,
+                    label: "Frame name " + position.displayName.lowercased(), selected: selected) {
+                        store.updateFrame(frame.id) { $0.titlePosition = position }
+                    })
+            .help(position.displayName).accessibilityLabel("Frame name " + position.displayName.lowercased())
+            .accessibilityValue(selected ? "Selected" : "Not selected")
+            .accessibilityIdentifier("clue-map-frame-title-position-" + position.rawValue)
+    }
+
     private func binding<Value>(_ keyPath: WritableKeyPath<ClueFrame, Value>, fallback: Value) -> Binding<Value> {
         Binding(get: { store.currentFrame?[keyPath: keyPath] ?? fallback }, set: { value in
             if let id = store.selectedFrameID { store.updateFrame(id, coalescing: true) { $0[keyPath: keyPath] = value } }
@@ -115,6 +164,37 @@ struct FrameInspector: View {
             guard let id = store.selectedFrameID, let rgb = NSColor(value).usingColorSpace(.deviceRGB) else { return }
             store.updateFrame(id, coalescing: true) { $0.fillColor = ConnectionColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent) }
         })
+    }
+}
+
+private struct FrameNamePositionIcon: View {
+    let position: FrameTitlePosition
+    let placement: FrameTitlePlacement
+
+    var body: some View {
+        GeometryReader { proxy in
+            let rectangle = CGRect(x: proxy.size.width * 0.1, y: proxy.size.height * 0.2,
+                                   width: proxy.size.width * 0.8, height: proxy.size.height * 0.6)
+            RoundedRectangle(cornerRadius: 3).stroke(Color.secondary.opacity(0.55), lineWidth: 1)
+                .frame(width: rectangle.width, height: rectangle.height)
+                .position(x: rectangle.midX, y: rectangle.midY)
+            Capsule().fill(MapTheme.accent)
+                .frame(width: rectangle.width * 0.28, height: 3)
+                .position(x: horizontalPosition(in: rectangle), y: verticalPosition(in: rectangle, inset: proxy.size.height * 0.13))
+        }
+    }
+
+    private func horizontalPosition(in rectangle: CGRect) -> CGFloat {
+        switch position {
+        case .topLeft, .bottomLeft: rectangle.minX + rectangle.width * 0.18
+        case .topCenter, .bottomCenter: rectangle.midX
+        case .topRight, .bottomRight: rectangle.maxX - rectangle.width * 0.18
+        }
+    }
+    private func verticalPosition(in rectangle: CGRect, inset: CGFloat) -> CGFloat {
+        let isTop = position == .topLeft || position == .topCenter || position == .topRight
+        let direction: CGFloat = placement == .inside ? 1 : -1
+        return isTop ? rectangle.minY + direction * inset : rectangle.maxY - direction * inset
     }
 }
 

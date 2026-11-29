@@ -201,20 +201,22 @@ struct MainView: View {
 
     private func toolbar(_ board: ClueBoard) -> some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 680
-            let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 36 : 76) : 0
-            let sideWidth = max(0, min(320, (proxy.size.width - 32 - centerWidth - 24) / 2))
-            HStack(spacing: 12) {
+            let compact = proxy.size.width < 600
+            let padding: CGFloat = compact ? 10 : 16
+            let spacing: CGFloat = compact ? 8 : 12
+            let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 132 : 168) : 0
+            let sideWidth = max(0, min(320, (proxy.size.width - padding * 2 - centerWidth - spacing * 2) / 2))
+            HStack(spacing: spacing) {
                 toolbarTitle(board).frame(width: sideWidth, alignment: .leading)
                 Group {
                     if store.mode == .whiteboard {
-                        FrameToolbarMenu(compact: compact) { shape in
+                        FrameToolbar(compact: compact) { shape in
                             commitBoardRename(); _ = store.createFrame(shape: shape)
                         }.frame(width: centerWidth, height: 30)
                     } else { Spacer(minLength: 0) }
                 }.frame(maxWidth: .infinity)
                 toolbarActions.frame(width: sideWidth, alignment: .trailing)
-            }.padding(.horizontal, 16).frame(height: 76)
+            }.padding(.horizontal, padding).frame(height: 76)
         }.frame(height: 76)
     }
 
@@ -231,31 +233,30 @@ struct MainView: View {
 
     private var toolbarActions: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 300
-            HStack(spacing: 10) {
-                Menu {
-                    Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
-                    Button(store.mode == .notes ? "Paste as a new note" : "Paste as a new card") { store.paste(at: store.visibleCenter) }
-                    if store.mode == .whiteboard { Button("Add images or videos") { chooseImages() } }
-                } label: {
-                    Label(store.mode == .notes ? "New Note" : "New Card", systemImage: "plus")
-                        .font(.system(size: 12, weight: .medium))
-                } primaryAction: { store.createAndEditCard() }
-                    .labelStyle(CanvasToolbarLabelStyle(showsTitle: !compact))
-                    .buttonStyle(.borderedProminent).tint(MapTheme.accent).fixedSize()
-                    .help(store.mode == .notes ? "New Note · ⌘N" : "New Card · ⌘N")
-                    .accessibilityLabel(store.mode == .notes ? "New Note" : "New Card")
+            let narrow = proxy.size.width < 140
+            let buttonSize: CGFloat = narrow ? 24 : 26
+            HStack(spacing: narrow ? 5 : 10) {
+                if store.mode == .whiteboard {
+                    ToolbarActionButton(title: "Add Image or Video", symbol: "photo.badge.plus",
+                        identifier: "clue-map-add-media", showsTitle: false) { commitBoardRename(); chooseImages() }
+                        .frame(width: buttonSize, height: buttonSize)
+                }
+                ToolbarActionButton(title: store.mode == .notes ? "Add Note" : "Add Card", symbol: "plus",
+                    identifier: store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card",
+                    showsTitle: proxy.size.width >= 195, primary: true) { commitBoardRename(); store.createAndEditCard() }
+                    .frame(width: proxy.size.width >= 195 ? 84 : buttonSize, height: buttonSize)
+                    .help(store.mode == .notes ? "Add Note · ⌘N" : "Add Card · ⌘N")
+                    .accessibilityLabel(store.mode == .notes ? "Add Note" : "Add Card")
                     .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
                 if store.mode == .whiteboard {
-                    Button { commitBoardRename(); store.toggleReferencesInspector() } label: {
-                        Label("References", systemImage: "text.book.closed")
-                    }.labelStyle(CanvasToolbarLabelStyle(showsTitle: !compact))
-                        .buttonStyle(.borderless).fixedSize().help("References").accessibilityLabel("References")
-                        .accessibilityIdentifier("clue-map-references-toggle")
+                    ToolbarActionButton(title: "References", symbol: "text.book.closed",
+                        identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 260) {
+                            commitBoardRename(); store.toggleReferencesInspector()
+                        }.frame(width: proxy.size.width >= 260 ? 88 : buttonSize, height: buttonSize)
                     PanelIconButton(symbol: "sidebar.right", label: rightInspectorVisible ? "Hide inspector" : "Show inspector",
                                     identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
                         toggleRightInspector()
-                    }.frame(width: 26, height: 26)
+                    }.frame(width: buttonSize, height: buttonSize)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
         }.frame(height: 30)
@@ -301,7 +302,9 @@ struct MainView: View {
                     createLinkedCard: { store.createLinkedCard(from: $0, at: $1) },
                     createLinkedCardSized: { store.createLinkedCard(from: $0, at: $1, size: $2) },
                     groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer,
-                    updateTextFrame: { store.saveFrameText($0, text: $1, in: board.id) }),
+                    updateTextFrame: { store.saveFrameText($0, text: $1, in: board.id) },
+                    resizeElements: { store.resizeElements($0, final: $1, in: board.id) },
+                    cancelElementResize: { store.cancelElementResize(in: board.id) }),
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },

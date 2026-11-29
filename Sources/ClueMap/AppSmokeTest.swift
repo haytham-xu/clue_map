@@ -295,17 +295,44 @@ enum AppSmokeTest {
             store.createBoard(name: "Toolbar and text"); await settle()
             let viewport = try require(findCanvas(in: root), "No template canvas")
             let canvas = viewport.canvas
-            let menuButton = try require(findButton(in: root, identifier: "clue-map-shape-menu"), "No Frame menu")
-            let menu = try require(menuButton.menu, "No Frame choices")
-            checks["template_frame_menu_contains_shape_icons"] = menu.items.count == FrameShape.allCases.count && menu.items.allSatisfy { $0.image != nil }
-            let menuRect = menuButton.convert(menuButton.bounds, to: root)
+            let shapes = FrameShape.allCases.compactMap { findButton(in: root, identifier: "clue-map-shape-" + $0.rawValue) }
+            let toolbar = try require(nativeViews(NSStackView.self, in: root).first { $0.identifier?.rawValue == "clue-map-shape-toolbar" }, "No shape icon row")
+            checks["template_toolbar_has_five_direct_shape_icons"] = shapes.count == 5 && shapes.allSatisfy { $0.image != nil && $0.menu == nil && $0.title.isEmpty }
+            let toolbarRect = toolbar.convert(toolbar.bounds, to: root)
             let canvasRect = viewport.convert(viewport.bounds, to: root)
-            checks["template_frame_menu_is_centered"] = abs(menuRect.midX - canvasRect.midX) < 1
+            checks["template_shape_icons_are_centered"] = abs(toolbarRect.midX - canvasRect.midX) < 1
             try screenshot(to: reportURL.appendingPathComponent("clue-map-centered-toolbar.png"), window: window)
-            menu.performActionForItem(at: 0); await settle()
-            checks["template_frame_menu_creates_selected_shape"] = store.currentFrame?.shape == .rectangle && store.isFrameInspectorVisible
+            let inventory = nativeViews(NSButton.self, in: root).map { ["title": $0.title, "identifier": $0.identifier?.rawValue ?? "", "accessibilityIdentifier": $0.accessibilityIdentifier() ?? "", "label": $0.accessibilityLabel() ?? ""] }
+            try JSONSerialization.data(withJSONObject: inventory, options: [.prettyPrinted, .sortedKeys]).write(to: reportURL.appendingPathComponent("native-toolbar-controls.json"))
+            let mediaButton = try require(findButton(in: root, identifier: "clue-map-add-media"), "No direct Add Media button")
+            let cardButton = try require(findButton(in: root, identifier: "clue-map-new-card"), "No direct Add Card button")
+            let referenceButton = try require(findButton(in: root, identifier: "clue-map-references-toggle"), "No direct References button")
+            let toggleButton = try require(findButton(in: root, identifier: "clue-map-inspector-toggle"), "No right inspector toggle")
+            let rightButtons = [mediaButton, cardButton, referenceButton, toggleButton]
+            let rightPositions = rightButtons.map { $0.convert($0.bounds, to: root).midX }
+            checks["template_right_buttons_are_direct_and_ordered"] = rightButtons.allSatisfy { $0.menu == nil } && zip(rightPositions, rightPositions.dropFirst()).allSatisfy { pair in pair.0 < pair.1 }
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-centered-toolbar.png"), window: window)
+            shapes.first?.performClick(nil); await settle()
+            checks["template_shape_icon_creates_selected_frame_with_empty_name"] = store.currentFrame?.shape == .rectangle && store.currentFrame?.title.isEmpty == true && store.isFrameInspectorVisible
             findButton(in: root, identifier: "clue-map-inspector-toggle")?.performClick(nil); await settle()
             checks["template_right_toggle_closes_current_frame_inspector"] = !store.isFrameInspectorVisible
+            let newFrame = try require(store.currentFrame, "No new Frame")
+            let frameClick = CGPoint(x: newFrame.position.x + 80, y: newFrame.position.y)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: frameClick, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: frameClick, viewport: viewport, window: window)); await settle()
+            checks["template_frame_click_reopens_right_inspector"] = store.isFrameInspectorVisible && store.currentFrame?.id == newFrame.id
+            store.updateFrame(newFrame.id) { $0.title = "Research group" }; await settle()
+            let titlePositions = FrameTitlePosition.allCases.compactMap { findButton(in: root, identifier: "clue-map-frame-title-position-" + $0.rawValue) }
+            checks["template_frame_inspector_has_six_title_positions"] = titlePositions.count == 6
+            let placement = try require(nativeViews(NSSegmentedControl.self, in: root).first { $0.segmentCount == 2 && $0.label(forSegment: 0) == "Inside" && $0.label(forSegment: 1) == "Outside" }, "No Frame title placement control")
+            titlePositions.last?.performClick(nil)
+            placement.selectedSegment = 0; placement.sendAction(placement.action, to: placement.target); await settle()
+            let insideTitle = try require(canvas.frameTitleBounds(for: newFrame.id), "No Frame title bounds")
+            let insideFrame = try require(canvas.frameBounds[newFrame.id], "No Frame bounds")
+            checks["template_frame_title_updates_bottom_right_inside_live"] = store.currentFrame?.titlePosition == .bottomRight && store.currentFrame?.titlePlacement == .inside
+                && insideFrame.contains(insideTitle) && insideTitle.midX > insideFrame.midX && insideTitle.midY > insideFrame.midY
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-title-inspector.png"), window: window)
+            store.closeFrameInspector(); await settle()
             checks["template_reference_action_opens_inspector"] = pressAccessibleButton(in: root, label: "References")
             await settle()
             findButton(in: root, identifier: "clue-map-inspector-toggle")?.performClick(nil); await settle()
@@ -368,11 +395,41 @@ enum AppSmokeTest {
             checks["template_saved_title_never_copies_parent_title"] = store.currentBoard?.cards.first { $0.id == child.id }?.header == "My own title"
                 && store.currentBoard?.cards.first { $0.id == parentID }?.header == "Source title"
             window.setContentSize(NSSize(width: 960, height: 660)); store.toggleReferencesInspector(); await settle()
-            let compactFrame = try require(findButton(in: root, identifier: "clue-map-shape-menu"), "No compact Frame control")
+            let compactToolbar = try require(nativeViews(NSStackView.self, in: root).first { $0.identifier?.rawValue == "clue-map-shape-toolbar" }, "No compact shape row")
             let compactCanvas = viewport.convert(viewport.bounds, to: root)
-            checks["template_compact_toolbar_retains_centered_icon_menu"] = abs(compactFrame.convert(compactFrame.bounds, to: root).midX - compactCanvas.midX) < 1
-                && compactFrame.title.isEmpty && abs(root.bounds.width - 960) < 1
+            checks["template_compact_toolbar_retains_all_centered_shape_icons"] = abs(compactToolbar.convert(compactToolbar.bounds, to: root).midX - compactCanvas.midX) < 1
+                && compactToolbar.arrangedSubviews.count == 5 && abs(root.bounds.width - 960) < 1
             try screenshot(to: reportURL.appendingPathComponent("clue-map-template-compact.png"), window: window)
+            store.createBoard(name: "Selection resizing"); store.closeReferencesInspector(); await settle()
+            window.setContentSize(NSSize(width: 1360, height: 880)); await settle()
+            let first = try require(store.createCard(header: "One"), "No first resize Card")
+            let second = try require(store.createCard(header: "Two"), "No second resize Card")
+            store.moveCard(first, to: MapPoint(x: -350, y: -100), final: true)
+            store.moveCard(second, to: MapPoint(x: -80, y: 50), final: true)
+            for id in [first, second] { store.resizeCard(id, width: 180, height: 100, final: true) }
+            let frame = try require(store.createFrame(at: MapPoint(), shape: .diamond), "No resize Frame")
+            store.updateFrame(frame) { $0.position = MapPoint(x: 140, y: -80); $0.width = 160; $0.height = 200 }
+            store.selectElements([first, second, frame]); viewport.setZoom(1); viewport.focus(center: MapPoint()); await settle()
+            let originalCards = try require(store.currentBoard?.cards, "No original resize Cards")
+            let originalFrame = try require(store.currentBoard?.frames.first, "No original resize Frame")
+            let selectedBounds = try require(canvas.selectionResizeBounds, "No multi-selection resize bounds")
+            let resizeStart = try require(canvas.selectionResizeHandle, "No lower-right selection handle")
+            let resizeEnd = CGPoint(x: resizeStart.x + selectedBounds.width * 0.2, y: resizeStart.y + selectedBounds.height * 0.25)
+            store.undoManager.removeAllActions()
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: resizeStart, viewport: viewport, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: resizeEnd, viewport: viewport, window: window)); await settle()
+            let liveFirst = try require(store.currentBoard?.cards.first { $0.id == first }, "No live resized Card")
+            let liveFrame = try require(store.currentBoard?.frames.first { $0.id == frame }, "No live resized Frame")
+            checks["template_multi_selection_resizes_cards_and_frame_live"] = abs(liveFirst.width - 216) < 1 && abs((liveFirst.height ?? 0) - 125) < 1
+                && abs(liveFrame.width - 192) < 1 && abs(liveFrame.height - 250) < 1 && store.editor == nil
+            checks["template_multi_selection_resize_preserves_membership"] = store.selectedElementIDs == [first, second, frame]
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-multi-selection-resize.png"), window: window)
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: resizeEnd, viewport: viewport, window: window)); await settle()
+            store.undo(); await settle()
+            checks["template_multi_selection_resize_has_one_geometry_undo"] = store.currentBoard?.cards == originalCards && store.currentBoard?.frames.first == originalFrame && !store.undoManager.canUndo
+            store.redo(); await settle()
+            checks["template_multi_selection_resize_redoes_together"] = abs((store.currentBoard?.cards.first?.width ?? 0) - 216) < 1
+                && abs((store.currentBoard?.frames.first?.width ?? 0) - 192) < 1
             await store.flush()
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
@@ -495,7 +552,7 @@ enum AppSmokeTest {
             settings.close()
             await store.flush()
             let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
-            checks["interaction_models_persist_schema11"] = reopened?.schemaVersion == 11 && reopened?.boards.contains { $0.cards.contains { $0.id == noteID && $0.content.first?.kind == .markdown && !$0.isNote } } == true
+            checks["interaction_models_persist_current_schema"] = reopened?.schemaVersion == WorkspaceDocument.currentSchemaVersion && reopened?.boards.contains { $0.cards.contains { $0.id == noteID && $0.content.first?.kind == .markdown && !$0.isNote } } == true
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
         let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
@@ -633,7 +690,7 @@ enum AppSmokeTest {
             let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
             checks["references_frames_and_geometry_persist"] = reopened?.boards.first { $0.id == boardID }?.frames.count == 1
                 && reopened?.boards.first { $0.id == boardID }?.references == "Board-level reading list"
-            checks["new_workspace_schema_is_11"] = reopened?.schemaVersion == 11
+            checks["new_workspace_uses_current_schema"] = reopened?.schemaVersion == WorkspaceDocument.currentSchemaVersion
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
         let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
@@ -1548,9 +1605,12 @@ enum AppSmokeTest {
     }
 
     private static func findButton(in view: NSView, identifier: String) -> NSButton? {
-        if let button = view as? NSButton, button.identifier?.rawValue == identifier { return button }
-        for child in view.subviews { if let found = findButton(in: child, identifier: identifier) { return found } }
-        return nil
+        func visit(_ view: NSView) -> NSButton? {
+            if let button = view as? NSButton, button.identifier?.rawValue == identifier || button.accessibilityIdentifier() == identifier { return button }
+            for child in view.subviews { if let found = visit(child) { return found } }
+            return nil
+        }
+        return visit(view)
     }
 
     private static func containsPopup(in view: NSView) -> Bool {

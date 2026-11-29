@@ -10,6 +10,24 @@ public struct MapPoint: Codable, Equatable, Sendable {
     }
 }
 
+/// Captured canvas bounds used by a multi-element resize gesture.
+public struct CanvasElementGeometry: Equatable, Sendable {
+    public var position: MapPoint
+    public var width: Double
+    public var height: Double
+
+    public init(position: MapPoint, width: Double, height: Double) {
+        self.position = position
+        self.width = width
+        self.height = height
+    }
+
+    public var isValid: Bool {
+        position.x.isFinite && position.y.isFinite && width.isFinite && width > 0
+            && height.isFinite && height > 0
+    }
+}
+
 public enum ContentKind: String, Codable, CaseIterable, Sendable {
     case text, markdown, link, image, video
 }
@@ -227,6 +245,29 @@ public enum FrameShape: String, Codable, CaseIterable, Sendable {
     }
 }
 
+public enum FrameTitlePosition: String, Codable, CaseIterable, Sendable {
+    case topLeft, topCenter, topRight, bottomLeft, bottomCenter, bottomRight
+
+    public var displayName: String {
+        switch self {
+        case .topLeft: "Top left"
+        case .topCenter: "Top center"
+        case .topRight: "Top right"
+        case .bottomLeft: "Bottom left"
+        case .bottomCenter: "Bottom center"
+        case .bottomRight: "Bottom right"
+        }
+    }
+}
+
+public enum FrameTitlePlacement: String, Codable, CaseIterable, Sendable {
+    case inside, outside
+
+    public var displayName: String {
+        switch self { case .inside: "Inside"; case .outside: "Outside" }
+    }
+}
+
 /// A connectable classification shape, optionally filled or text-only.
 public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public static let defaultWidth: Double = 640
@@ -243,12 +284,15 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var text: String
     public var fillColor: ConnectionColor?
     public var fillOpacity: Double
+    public var titlePosition: FrameTitlePosition
+    public var titlePlacement: FrameTitlePlacement
 
-    public init(id: UUID = UUID(), title: String = "Frame", position: MapPoint = MapPoint(),
+    public init(id: UUID = UUID(), title: String = "", position: MapPoint = MapPoint(),
                 width: Double = ClueFrame.defaultWidth, height: Double = ClueFrame.defaultHeight,
                 appearance: ConnectionAppearance = ClueFrame.defaultAppearance,
                 shape: FrameShape = .rectangle, text: String = "",
-                fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15) {
+                fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15,
+                titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside) {
         self.id = id
         self.title = title
         self.position = position
@@ -259,10 +303,12 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         self.text = text
         self.fillColor = fillColor
         self.fillOpacity = fillOpacity
+        self.titlePosition = titlePosition
+        self.titlePlacement = titlePlacement
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity
+        case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity, titlePosition, titlePlacement
     }
 
     public init(from decoder: Decoder) throws {
@@ -277,6 +323,8 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         text = try values.decodeIfPresent(String.self, forKey: .text) ?? ""
         fillColor = try values.decodeIfPresent(ConnectionColor.self, forKey: .fillColor)
         fillOpacity = try values.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.15
+        titlePosition = try values.decodeIfPresent(FrameTitlePosition.self, forKey: .titlePosition) ?? .topLeft
+        titlePlacement = try values.decodeIfPresent(FrameTitlePlacement.self, forKey: .titlePlacement) ?? .outside
     }
 
     public var isValid: Bool {
@@ -464,7 +512,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 11
+    public static let currentSchemaVersion = 12
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

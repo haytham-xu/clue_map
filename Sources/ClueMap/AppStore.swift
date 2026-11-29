@@ -53,6 +53,58 @@ final class AppStore: ObservableObject {
     private var dragOrigins: [UUID: MapPoint] = [:]
     private struct ElementMoveOrigin { let boardID: UUID; let positions: [UUID: MapPoint] }
     private var elementMoveOrigin: ElementMoveOrigin?
+    private struct ElementGeometryState: Equatable {
+        let position: MapPoint
+        let width: Double
+        let height: Double?
+        // A nil policy distinguishes a Frame from a Card with the same ID.
+        let automaticallySizesWidth: Bool?
+        init(_ card: ClueCard) {
+            position = card.position; width = card.width; height = card.height
+            automaticallySizesWidth = card.automaticallySizesWidth
+        }
+        init(_ frame: ClueFrame) {
+            position = frame.position; width = frame.width; height = frame.height
+            automaticallySizesWidth = nil
+        }
+        func changedFields(from original: Self) -> Set<CardGeometryField> {
+            var fields = Set<CardGeometryField>()
+            if position.x != original.position.x { fields.insert(.x) }
+            if position.y != original.position.y { fields.insert(.y) }
+            if width != original.width || automaticallySizesWidth != original.automaticallySizesWidth { fields.insert(.width) }
+            if height != original.height { fields.insert(.height) }
+            return fields
+        }
+        func matches(_ other: Self, field: CardGeometryField) -> Bool {
+            switch field {
+            case .x: position.x == other.position.x
+            case .y: position.y == other.position.y
+            case .width: width == other.width && automaticallySizesWidth == other.automaticallySizesWidth
+            case .height: height == other.height
+            }
+        }
+        func apply(to card: inout ClueCard, fields: Set<CardGeometryField>) {
+            if fields.contains(.x) { card.position.x = position.x }
+            if fields.contains(.y) { card.position.y = position.y }
+            if fields.contains(.width), let automaticallySizesWidth {
+                card.width = width; card.automaticallySizesWidth = automaticallySizesWidth
+            }
+            if fields.contains(.height) { card.height = height }
+        }
+        func apply(to frame: inout ClueFrame, fields: Set<CardGeometryField>) {
+            if fields.contains(.x) { frame.position.x = position.x }
+            if fields.contains(.y) { frame.position.y = position.y }
+            if fields.contains(.width) { frame.width = width }
+            if fields.contains(.height), let height { frame.height = height }
+        }
+    }
+    private struct ElementGeometryPatch { let state: ElementGeometryState; let fields: Set<CardGeometryField> }
+    private struct ElementResizeOrigin {
+        let boardID: UUID
+        let states: [UUID: ElementGeometryState]
+        var lastStates: [UUID: ElementGeometryState]
+    }
+    private var elementResizeOrigin: ElementResizeOrigin?
     private struct CardResizeOrigin {
         let boardID: UUID
         let width: Double
@@ -209,6 +261,7 @@ final class AppStore: ObservableObject {
 
     func createBoard(name: String = "New Board") {
         guard !loadFailed, !isClosing else { return }
+        finishElementResize()
         CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         checkpointNoteNavigation()
@@ -227,6 +280,7 @@ final class AppStore: ObservableObject {
 
     func selectBoard(_ id: UUID) {
         guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
+        finishElementResize()
         CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         checkpointNoteNavigation()
@@ -280,6 +334,7 @@ final class AppStore: ObservableObject {
     }
 
     func selectCard(_ id: UUID?) {
+        finishElementResize()
         endFrameEdit()
         endConnectionEdit()
         selectedCardID = id
@@ -290,6 +345,7 @@ final class AppStore: ObservableObject {
     }
 
     func selectConnection(_ id: UUID?) {
+        finishElementResize()
         endFrameEdit(); finishReferencesEditing()
         if selectedConnectionID != id { endConnectionEdit() }
         selectedConnectionID = id
@@ -300,6 +356,7 @@ final class AppStore: ObservableObject {
     }
 
     func clearSelection() {
+        finishElementResize()
         endFrameEdit()
         endConnectionEdit()
         selectedCardID = nil
@@ -311,6 +368,7 @@ final class AppStore: ObservableObject {
 
     func selectElements(_ ids: Set<UUID>) {
         guard let board = currentBoard else { return }
+        finishElementResize()
         endFrameEdit(); endConnectionEdit()
         let available = Set(board.cards.map(\.id) + board.frames.map(\.id))
         selectedElementIDs = board.expandedSelection(ids.intersection(available))
@@ -325,6 +383,7 @@ final class AppStore: ObservableObject {
         guard !isClosing, let board = currentBoard, !positions.isEmpty,
               positions.values.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
               let index = workspace.boards.firstIndex(where: { $0.id == board.id }) else { return }
+        finishElementResize()
         if elementMoveOrigin?.boardID != board.id {
             for card in board.cards where positions[card.id] != nil {
                 let reference = NoteID(boardID: board.id, cardID: card.id)
@@ -351,6 +410,154 @@ final class AppStore: ObservableObject {
             synchronizeMovedCards(in: updated, ids: Set(positions.keys))
             scheduleSave()
         }
+    }
+
+    func resizeElements(_ geometries: [UUID: CanvasElementGeometry], final: Bool) {
+        guard let boardID = currentBoard?.id else { return }
+        resizeElements(geometries, final: final, in: boardID)
+    }
+
+    /// A captured canvas callback may outlive a Board change. Its destination
+    /// must be checked before a fresh resize origin can be established.
+    func resizeElements(_ geometries: [UUID: CanvasElementGeometry], final: Bool, in boardID: UUID) {
+        guard !isClosing, !loadFailed, mode == .whiteboard, currentBoard?.id == boardID,
+              !geometries.isEmpty, geometries.values.allSatisfy(\.isValid),
+              let index = workspace.boards.firstIndex(where: { $0.id == boardID }) else { return }
+        let ids = Set(geometries.keys)
+        if elementResizeOrigin == nil {
+            let available = Set(workspace.boards[index].cards.map(\.id) + workspace.boards[index].frames.map(\.id))
+            guard ids.count >= 2, ids.isSubset(of: selectedElementIDs), ids.isSubset(of: available) else { return }
+            endFrameEdit(); endConnectionEdit(); finishReferencesEditing()
+            for card in workspace.boards[index].cards where ids.contains(card.id) {
+                let reference = NoteID(boardID: boardID, cardID: card.id)
+                if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
+            }
+            let states = elementGeometryStates(in: workspace.boards[index], ids: ids)
+            elementResizeOrigin = ElementResizeOrigin(boardID: boardID, states: states, lastStates: states)
+        }
+        guard let origin = elementResizeOrigin, origin.boardID == boardID, ids == Set(origin.states.keys) else { return }
+        guard elementGeometryStates(in: workspace.boards[index], ids: ids) == origin.lastStates else {
+            cancelElementResize(in: boardID)
+            return
+        }
+        var updated = workspace.boards[index]
+        for cardIndex in updated.cards.indices {
+            let id = updated.cards[cardIndex].id
+            guard origin.states[id]?.automaticallySizesWidth != nil, let geometry = geometries[id],
+                  resolveNoteReference(NoteID(boardID: boardID, cardID: id)).boardID == boardID else { continue }
+            var card = updated.cards[cardIndex]
+            card.position = geometry.position
+            if abs(geometry.width - Double(ClueCardGeometry.displayWidth(for: card))) > 0.001 {
+                card.width = min(ClueCard.widthRange.upperBound, max(ClueCard.widthRange.lowerBound, geometry.width))
+                card.automaticallySizesWidth = false
+            }
+            card.height = min(ClueCard.heightRange.upperBound, max(Double(ClueCardGeometry.minimumHeight(card)), geometry.height))
+            updated.cards[cardIndex] = card
+        }
+        for frameIndex in updated.frames.indices {
+            let id = updated.frames[frameIndex].id
+            guard let state = origin.states[id], state.automaticallySizesWidth == nil, let geometry = geometries[id] else { continue }
+            updated.frames[frameIndex].position = geometry.position
+            updated.frames[frameIndex].width = geometry.width
+            updated.frames[frameIndex].height = geometry.height
+        }
+        elementResizeOrigin?.lastStates = elementGeometryStates(in: updated, ids: ids)
+        if updated != workspace.boards[index] { workspace.boards[index] = updated }
+        if final { finishElementResize() }
+    }
+
+    func cancelElementResize() {
+        guard let origin = elementResizeOrigin else { return }
+        elementResizeOrigin = nil
+        let patches = elementResizePatches(origin)
+        guard !patches.isEmpty else { return }
+        _ = restoreElementGeometry(patches, in: origin.boardID)
+        scheduleSave()
+    }
+
+    func cancelElementResize(in boardID: UUID) {
+        guard elementResizeOrigin?.boardID == boardID else { return }
+        cancelElementResize()
+    }
+
+    private func finishElementResize() {
+        guard let origin = elementResizeOrigin else { return }
+        elementResizeOrigin = nil
+        let patches = elementResizePatches(origin)
+        guard !patches.isEmpty else { return }
+        registerElementGeometryUndo(boardID: origin.boardID, patches: patches)
+        if let board = workspace.boards.first(where: { $0.id == origin.boardID }) {
+            synchronizeResizedCards(in: board, patches: patches)
+        }
+        scheduleSave()
+    }
+
+    private func elementGeometryStates(in board: ClueBoard, ids: Set<UUID>) -> [UUID: ElementGeometryState] {
+        var states: [UUID: ElementGeometryState] = [:]
+        for card in board.cards where ids.contains(card.id) { states[card.id] = ElementGeometryState(card) }
+        for frame in board.frames where ids.contains(frame.id) { states[frame.id] = ElementGeometryState(frame) }
+        return states
+    }
+
+    private func elementResizePatches(_ origin: ElementResizeOrigin) -> [UUID: ElementGeometryPatch] {
+        guard let board = workspace.boards.first(where: { $0.id == origin.boardID }) else { return [:] }
+        let current = elementGeometryStates(in: board, ids: Set(origin.states.keys))
+        var patches: [UUID: ElementGeometryPatch] = [:]
+        for (id, original) in origin.states {
+            guard let state = current[id], let preview = origin.lastStates[id],
+                  (state.automaticallySizesWidth == nil) == (original.automaticallySizesWidth == nil) else { continue }
+            let fields = Set(preview.changedFields(from: original).filter { state.matches(preview, field: $0) })
+            if !fields.isEmpty { patches[id] = ElementGeometryPatch(state: original, fields: fields) }
+        }
+        return patches
+    }
+
+    @discardableResult private func restoreElementGeometry(_ patches: [UUID: ElementGeometryPatch], in boardID: UUID) -> [UUID: ElementGeometryPatch] {
+        guard let index = workspace.boards.firstIndex(where: { $0.id == boardID }) else { return [:] }
+        var updated = workspace.boards[index]
+        var inverse: [UUID: ElementGeometryPatch] = [:]
+        for cardIndex in updated.cards.indices {
+            let id = updated.cards[cardIndex].id
+            guard let patch = patches[id], patch.state.automaticallySizesWidth != nil,
+                  resolveNoteReference(NoteID(boardID: boardID, cardID: id)).boardID == boardID else { continue }
+            inverse[id] = ElementGeometryPatch(state: ElementGeometryState(updated.cards[cardIndex]), fields: patch.fields)
+            patch.state.apply(to: &updated.cards[cardIndex], fields: patch.fields)
+        }
+        for frameIndex in updated.frames.indices {
+            let id = updated.frames[frameIndex].id
+            guard let patch = patches[id], patch.state.automaticallySizesWidth == nil else { continue }
+            inverse[id] = ElementGeometryPatch(state: ElementGeometryState(updated.frames[frameIndex]), fields: patch.fields)
+            patch.state.apply(to: &updated.frames[frameIndex], fields: patch.fields)
+        }
+        if updated != workspace.boards[index] { workspace.boards[index] = updated }
+        synchronizeResizedCards(in: updated, patches: patches.filter { inverse[$0.key] != nil })
+        return inverse
+    }
+
+    private func synchronizeResizedCards(in board: ClueBoard, patches: [UUID: ElementGeometryPatch]) {
+        for card in board.cards {
+            guard let patch = patches[card.id] else { continue }
+            CardDraftSession.synchronizeClosingGeometry(card: card, fields: patch.fields,
+                namespace: noteNamespace(for: NoteID(boardID: board.id, cardID: card.id)))
+        }
+    }
+
+    private func registerElementGeometryUndo(boardID: UUID, patches: [UUID: ElementGeometryPatch], route: UndoRoute? = nil) {
+        let manager = manager(for: boardID)
+        let entry = recordUndoRoute(manager: manager, boardID: boardID, existing: route)
+        let standalone = !manager.isUndoing && !manager.isRedoing
+        if standalone { manager.beginUndoGrouping() }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                let inverse = target.restoreElementGeometry(patches, in: boardID)
+                guard !inverse.isEmpty else { return }
+                target.registerElementGeometryUndo(boardID: boardID, patches: inverse, route: entry)
+                if target.currentBoard?.id == boardID { target.selectElements(Set(inverse.keys)) }
+                target.scheduleSave()
+            }
+        }
+        manager.setActionName("Resize selection")
+        if standalone { manager.endUndoGrouping() }
     }
 
     private func synchronizeMovedCards(in board: ClueBoard, ids: Set<UUID>) {
@@ -485,6 +692,7 @@ final class AppStore: ObservableObject {
         guard isReady, !loadFailed, !isClosing else { return }
         canvasFocusNote = nil
         guard workspace.mode != mode else { return }
+        finishElementResize()
         CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
         endFrameEdit(); finishReferencesEditing()
@@ -652,6 +860,7 @@ final class AppStore: ObservableObject {
             errorMessage = "That folder already contains a card with the same identity. Your content remains in its original folder."
             return nil
         }
+        finishElementResize()
         let delta = TransferDelta(from: reference, destinationBoardID: destinationBoardID,
                                   insertionIndex: destination.cards.count, restoredConnections: [])
         guard let inverse = applyTransfer(delta, follow: follow) else { return nil }
@@ -826,6 +1035,7 @@ final class AppStore: ObservableObject {
         guard let boardID = currentBoard?.id,
               let boardIndex = workspace.boards.firstIndex(where: { $0.id == boardID }),
               let cardIndex = workspace.boards[boardIndex].cards.firstIndex(where: { $0.id == id }) else { return }
+        finishElementResize()
         if dragOrigins[id] == nil {
             let reference = NoteID(boardID: boardID, cardID: id)
             if noteGeometryOrigins[reference] != nil { finishNoteEditing(reference) }
@@ -852,6 +1062,7 @@ final class AppStore: ObservableObject {
     }
 
     func resizeCard(_ id: UUID, width: Double, height: Double?, final: Bool) {
+        finishElementResize()
         let owner = currentBoard?.cards.contains(where: { $0.id == id }) == true
             ? currentBoard : workspace.boards.first(where: { $0.cards.contains { $0.id == id } })
         guard width.isFinite, width > 0, height?.isFinite ?? true,
@@ -940,6 +1151,7 @@ final class AppStore: ObservableObject {
     }
 
     func deleteSelection() {
+        finishElementResize()
         if mode == .notes {
             if let selectedNote { deleteNote(selectedNote) }
             return
@@ -1067,6 +1279,7 @@ final class AppStore: ObservableObject {
     func updateVisibleCenter(_ point: MapPoint) { visibleCenter = point }
 
     func undo() {
+        finishElementResize()
         endConnectionEdit(); endFrameEdit()
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canUndo {
             manager.undo()
@@ -1079,6 +1292,7 @@ final class AppStore: ObservableObject {
     }
 
     func redo() {
+        finishElementResize()
         endConnectionEdit(); endFrameEdit()
         if let text = NSApp?.keyWindow?.firstResponder as? NSTextView, let manager = text.undoManager, manager.canRedo {
             manager.redo()
@@ -1190,6 +1404,7 @@ final class AppStore: ObservableObject {
     }
 
     func flush() async {
+        finishElementResize()
         checkpointNoteNavigation()
         while !pendingImports.isEmpty {
             for task in Array(pendingImports.values) { await task.value }
@@ -1206,6 +1421,7 @@ final class AppStore: ObservableObject {
     }
 
     func prepareForTermination() {
+        finishElementResize()
         commitPendingBoardRename()
         endFrameEdit(); finishReferencesEditing()
         for id in Array(frameDragOrigins.keys) { finishFrameGesture(id, origins: &frameDragOrigins, action: "Move frame") }
@@ -1322,7 +1538,7 @@ final class AppStore: ObservableObject {
         let center = point ?? visibleCenter
         let width = shape == .text ? ClueCard.defaultWidth : ClueFrame.defaultWidth
         let height = shape == .text ? Double(MapTheme.cardHeaderHeight) : ClueFrame.defaultHeight
-        let frame = ClueFrame(title: shape == .text ? "" : "Frame",
+        let frame = ClueFrame(title: "",
             position: MapPoint(x: center.x - width / 2, y: center.y - height / 2),
             width: width, height: height, shape: shape, text: shape == .text ? "Text" : "")
         mutateBoard(action: "Add frame") { $0.frames.append(frame) }
@@ -1331,6 +1547,7 @@ final class AppStore: ObservableObject {
     }
 
     func selectFrame(_ id: UUID?) {
+        finishElementResize()
         endConnectionEdit(); endFrameEdit(); finishReferencesEditing()
         selectedFrameID = id; selectedCardID = nil; selectedConnectionID = nil
         selectedElementIDs = id.map { currentBoard?.expandedSelection([$0]) ?? [$0] } ?? []
@@ -1385,6 +1602,7 @@ final class AppStore: ObservableObject {
     }
     func moveFrame(_ id: UUID, to point: MapPoint, final: Bool) {
         guard !isClosing, point.x.isFinite, point.y.isFinite, let board = currentBoard, let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
+        finishElementResize()
         endFrameEdit()
         if frameDragOrigins[id] == nil { frameDragOrigins[id] = FrameOrigin(boardID: board.id, frame: board.frames[index]) }
         workspace.boards[workspace.boards.firstIndex(where: { $0.id == board.id })!].frames[index].position = point
@@ -1393,6 +1611,7 @@ final class AppStore: ObservableObject {
     func resizeFrame(_ id: UUID, width: Double, height: Double, final: Bool) {
         guard !isClosing, width.isFinite, width > 0, height.isFinite, height > 0, let board = currentBoard,
               let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
+        finishElementResize()
         endFrameEdit()
         if frameResizeOrigins[id] == nil { frameResizeOrigins[id] = FrameOrigin(boardID: board.id, frame: board.frames[index]) }
         let boardIndex = workspace.boards.firstIndex(where: { $0.id == board.id })!
@@ -1407,6 +1626,7 @@ final class AppStore: ObservableObject {
     }
 
     private func mutateBoard(id: UUID? = nil, action: String, undoable: Bool = true, _ mutation: (inout ClueBoard) -> Void) {
+        if undoable { finishElementResize() }
         if undoable { endConnectionEdit() }
         guard !loadFailed, let index = workspace.boards.firstIndex(where: { $0.id == (id ?? workspace.selectedBoardID) }) else { return }
         let before = workspace.boards[index]
