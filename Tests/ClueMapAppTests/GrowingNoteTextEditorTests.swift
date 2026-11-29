@@ -80,6 +80,27 @@ import Testing
         for child in view.subviews { if let text = findText(in: child) { return text } }
         return nil
     }
+
+    @Test @MainActor func narrowNoteTextWrapsWithinItsActualEditorWidth() async throws {
+        _ = NSApplication.shared
+        let model = EditorModel(text: Array(repeating: "Evidence gathered from the project wiki wraps inside a narrow editing pane.", count: 4).joined(separator: " "))
+        let host = NSHostingView(rootView: TextHarness(model: model, width: 160))
+        let window = makeWindow(host)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        let text = try #require(findText(in: host))
+        _ = text.intrinsicContentSize
+        let container = try #require(text.textContainer)
+        #expect(text.bounds.width < 200)
+        #expect(abs(container.containerSize.width - (text.bounds.width - text.textContainerInset.width * 2)) < 1)
+        let narrowHeight = text.contentHeight(for: text.bounds.width)
+        let wideHeight = text.contentHeight(for: 270)
+        #expect(narrowHeight > wideHeight)
+        #expect(abs(container.containerSize.width - (text.bounds.width - text.textContainerInset.width * 2)) < 1,
+                "Measuring a wider proposal must leave visible text wrapped at its actual width")
+        #expect(text.string == model.text)
+    }
     @MainActor private func makeWindow(_ host: NSView) -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: -10_000, y: -10_000, width: 300, height: 650),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -94,9 +115,10 @@ import Testing
     }
     private struct TextHarness: View {
         @ObservedObject var model: EditorModel
+        var width: CGFloat = 270
         var body: some View {
             GrowingNoteTextEditor(text: $model.text, identifier: "note-native-text", requestsFocus: model.focus)
-                .frame(width: 270).fixedSize(horizontal: false, vertical: true)
+                .frame(width: width).fixedSize(horizontal: false, vertical: true)
         }
     }
 }

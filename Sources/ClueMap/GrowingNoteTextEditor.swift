@@ -62,7 +62,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: GrowingTextView, context: Context) -> CGSize? {
-        let width = proposal.width ?? max(nsView.bounds.width, 200)
+        let width = proposal.width ?? (nsView.bounds.width > 1 ? nsView.bounds.width : 200)
         return CGSize(width: width, height: nsView.contentHeight(for: width))
     }
 
@@ -98,7 +98,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
             else { localUndoManager.removeAllActions() }
         }
         override var intrinsicContentSize: NSSize {
-            NSSize(width: NSView.noIntrinsicMetric, height: contentHeight(for: max(bounds.width, 200)))
+            NSSize(width: NSView.noIntrinsicMetric, height: contentHeight(for: bounds.width > 1 ? bounds.width : 200))
         }
         func contentHeight(for width: CGFloat) -> CGFloat {
             guard width.isFinite, width > 1, let textContainer, let layoutManager else { return 75 }
@@ -107,7 +107,15 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
                 textContainer.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
             }
             layoutManager.ensureLayout(for: textContainer)
-            return max(75, ceil(layoutManager.usedRect(for: textContainer).height + textContainerInset.height * 2 + 3))
+            let height = max(75, ceil(layoutManager.usedRect(for: textContainer).height + textContainerInset.height * 2 + 3))
+            // SwiftUI probes several widths while resolving a split. A probe
+            // must not leave the visible text laid out for a rejected width.
+            if bounds.width > 1, abs(bounds.width - width) > 0.5 {
+                textContainer.containerSize = NSSize(width: max(1, bounds.width - textContainerInset.width * 2),
+                                                     height: CGFloat.greatestFiniteMagnitude)
+                layoutManager.ensureLayout(for: textContainer)
+            }
+            return height
         }
         override func setFrameSize(_ newSize: NSSize) {
             super.setFrameSize(newSize)

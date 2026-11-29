@@ -60,7 +60,7 @@ struct ClueMapApp: App {
             CommandGroup(replacing: .newItem) {
                 Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
                     .keyboardShortcut("n").disabled(!store.isReady || store.editor != nil)
-                Button("New Board") { store.createBoard() }
+                Button(store.mode == .notes ? "New Folder" : "New Board") { store.createBoard(name: store.mode == .notes ? "New Folder" : "New Board") }
                     .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
             }
             CommandGroup(replacing: .undoRedo) {
@@ -110,6 +110,11 @@ final class ClueMapDelegate: NSObject, NSApplicationDelegate {
         guard !preparingToTerminate else { return .terminateCancel }
         preparingToTerminate = true
         store.prepareForTermination()
+        // A picker counts as an in-flight import until its completion runs.
+        // Close owned sheets so the regular event loop can release that count.
+        for case let picker as NSOpenPanel in sender.windows where picker.sheetParent != nil {
+            picker.cancel(nil)
+        }
         // Keep the regular event loop running while async persistence drains.
         // terminateLater can enter a modal loop that stalls MainActor resumes.
         Task {

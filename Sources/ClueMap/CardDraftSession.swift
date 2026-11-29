@@ -10,6 +10,8 @@ final class CardDraftSession: ObservableObject {
     private var registryID: UUID?
     private var namespace: String?
     @Published var draft: ClueCard
+    @Published private(set) var location: NoteID?
+    @Published var destinationBoardID: UUID?
     @Published private(set) var importsInFlight = 0
     @Published var error: String?
     private enum Disposition { case editing, saveRequested, cancelled, finished }
@@ -17,25 +19,43 @@ final class CardDraftSession: ObservableObject {
     private let save: (ClueCard) -> Void
     private let reportError: (String) -> Void
     private var checkpointAction: ((ClueCard) -> Void)?
+    private var folderSaveAction: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)?
+    private var folderErrorMessage: String?
 
     init(card: ClueCard, reportError: @escaping (String) -> Void = { _ in },
-         checkpoint: ((ClueCard) -> Void)? = nil, save: @escaping (ClueCard) -> Void) {
+         checkpoint: ((ClueCard) -> Void)? = nil, location: NoteID? = nil,
+         folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil, save: @escaping (ClueCard) -> Void) {
         draft = card
         self.save = save
         self.reportError = reportError
         checkpointAction = checkpoint
+        self.location = location
+        destinationBoardID = location?.boardID
+        folderSaveAction = folderSave
     }
 
     static func reusable(card: ClueCard, namespace: String, reportError: @escaping (String) -> Void,
-                         checkpoint: ((ClueCard) -> Void)? = nil, save: @escaping (ClueCard) -> Void) -> CardDraftSession {
+                         checkpoint: ((ClueCard) -> Void)? = nil, location: NoteID? = nil,
+                         folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil,
+                         save: @escaping (ClueCard) -> Void) -> CardDraftSession {
         if let session = openSessions.values.first(where: { $0.namespace == namespace && $0.draft.id == card.id }) {
             session.disposition = .editing
             // A still-importing draft can move between the panel and Notes.
             // Its owner stays the same, while autosave follows its presentation.
             session.checkpointAction = checkpoint
+            session.folderSaveAction = folderSave
+            var updated = session.draft
+            updated.position = card.position
+            updated.width = card.width
+            updated.height = card.height
+            updated.isDetailsExpanded = card.isDetailsExpanded
+            if updated != session.draft { session.draft = updated }
+            if session.location == nil { session.location = location }
+            if session.destinationBoardID == nil { session.destinationBoardID = session.location?.boardID }
             return session
         }
-        let session = CardDraftSession(card: card, reportError: reportError, checkpoint: checkpoint, save: save)
+        let session = CardDraftSession(card: card, reportError: reportError, checkpoint: checkpoint,
+                                      location: location, folderSave: folderSave, save: save)
         let id = UUID()
         session.registryID = id
         session.namespace = namespace
@@ -75,14 +95,21 @@ final class CardDraftSession: ObservableObject {
         }
     }
 
+    static func relocate(cardID: UUID, fromNamespace: String, toNamespace: String, reference: NoteID) {
+        for session in Array(openSessions.values) where session.draft.id == cardID && session.namespace == fromNamespace {
+            session.namespace = toNamespace
+            session.location = reference
+            session.destinationBoardID = reference.boardID
+        }
+    }
+
     /// Persist the current text without ending the editing/import session.
     /// Blank editing blocks remain addressable until the final save cleans them.
     func checkpoint() {
-        guard disposition == .editing || disposition == .saveRequested,
-              let checkpointAction else { return }
+        guard disposition == .editing || disposition == .saveRequested else { return }
         var result = draft
         result.header = result.header.trimmingCharacters(in: .whitespacesAndNewlines)
-        checkpointAction(result)
+        if !saveToFolder(result, final: false) { checkpointAction?(result) }
     }
 
     /// Structural Undo updates the owned content, not the lifetime of imports.
@@ -111,6 +138,7 @@ final class CardDraftSession: ObservableObject {
         guard disposition != .cancelled && disposition != .finished else { return }
         if let error {
             self.error = error
+            folderErrorMessage = nil
             if disposition == .saveRequested { reportError(error) }
         }
         if isDetails { anchor.insert(blocks, into: &draft.details) }
@@ -138,7 +166,38 @@ final class CardDraftSession: ObservableObject {
         result.header = result.header.trimmingCharacters(in: .whitespacesAndNewlines)
         result.content.removeAll(where: Self.isEmpty)
         result.details.removeAll(where: Self.isEmpty)
-        save(result)
+        if !saveToFolder(result, final: true) { save(result) }
+    }
+
+    /// Folder callbacks always receive the current owner, including an owner
+    /// changed by Undo while an import was pending. Legacy staged edits keep
+    /// their original callback when folder-aware saving is not configured.
+    private func saveToFolder(_ result: ClueCard, final: Bool) -> Bool {
+        guard let location, let folderSaveAction else { return false }
+        let destination = destinationBoardID ?? location.boardID
+        guard let saved = folderSaveAction(location, result, destination, final), saved.cardID == result.id else {
+            let message = "This note could not be saved to its folder."
+            error = message
+            folderErrorMessage = message
+            if final { reportError(message) }
+            return true
+        }
+        self.location = saved
+        destinationBoardID = saved.boardID
+        if let namespace {
+            let prefix = namespace.lastIndex(of: "#").map { String(namespace[..<$0]) } ?? namespace
+            self.namespace = prefix + "#" + saved.boardID.uuidString
+        }
+        if saved.boardID != destination {
+            let message = "Could not change folder. Your content was kept in its original folder."
+            error = message
+            folderErrorMessage = message
+            if final { reportError(message) }
+        } else {
+            if let folderErrorMessage, error == folderErrorMessage { error = nil }
+            folderErrorMessage = nil
+        }
+        return true
     }
 
     private static func isEmpty(_ block: ContentBlock) -> Bool {

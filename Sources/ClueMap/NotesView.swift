@@ -13,9 +13,12 @@ struct NotesView: View {
     }
 
     var body: some View {
-        HSplitView {
-            listPane.frame(minWidth: 220, idealWidth: 280, maxWidth: 360, maxHeight: .infinity)
-            readerPane.frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+        GeometryReader { proxy in
+            let listWidth = min(360, max(220, proxy.size.width * 0.25))
+            HSplitView {
+                listPane.frame(minWidth: 220, idealWidth: min(280, listWidth), maxWidth: listWidth, maxHeight: .infinity)
+                readerPane.frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .accessibilityIdentifier("clue-map-notes-page")
         .onChange(of: query) { _, _ in
@@ -53,7 +56,7 @@ struct NotesView: View {
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 Spacer()
                 Picker("Sort notes", selection: $sortOrder) {
-                    Text("Board order").tag(NotesSortOrder.boardOrder)
+                    Text("Folder order").tag(NotesSortOrder.boardOrder)
                     Text("Title").tag(NotesSortOrder.title)
                 }.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
                     .accessibilityIdentifier("clue-map-notes-sort")
@@ -103,7 +106,6 @@ struct NotesView: View {
         }
     }
 }
-
 private struct NoteListRow: View {
     let entry: NoteListEntry
     let showsBoard: Bool
@@ -141,7 +143,7 @@ private struct NotesEditorPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label(board?.name ?? "Board", systemImage: "rectangle.3.group")
+                Label(board?.name ?? "Folder", systemImage: "folder")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
@@ -160,40 +162,12 @@ private struct NotesEditorPane: View {
                     reportError: { store.errorMessage = $0 }, linkPreviews: store.linkPreviews,
                     presentation: .notes, checkpoint: { store.saveNote(reference, draft: $0, final: false) },
                     namespace: store.noteNamespace(for: reference), synchronizationRevision: store.undoRevision,
-                    endEditing: { store.finishNoteEditing(reference) })
-                    .frame(maxWidth: 900, maxHeight: .infinity)
+                    endEditing: { store.finishNoteEditing(reference) },
+                    folders: store.workspace.boards, location: reference,
+                    folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
         }.background(Color(nsColor: .textBackgroundColor))
             .accessibilityIdentifier("clue-map-note-editor")
-    }
-}
-
-struct WorkspaceModePicker: NSViewRepresentable {
-    let mode: WorkspaceMode
-    let action: (WorkspaceMode) -> Void
-    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
-    func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl(labels: ["Whiteboard", "Notes"], trackingMode: .selectOne,
-                                         target: context.coordinator, action: #selector(Coordinator.changed(_:)))
-        control.segmentStyle = .rounded
-        control.controlSize = .regular
-        control.identifier = NSUserInterfaceItemIdentifier("clue-map-workspace-mode")
-        control.setAccessibilityIdentifier("clue-map-workspace-mode")
-        control.setAccessibilityLabel("Workspace mode")
-        updateNSView(control, context: context)
-        return control
-    }
-    func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.action = action
-        control.selectedSegment = mode == .whiteboard ? 0 : 1
-    }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 186, height: proposal.height ?? 27)
-    }
-    @MainActor final class Coordinator: NSObject {
-        var action: (WorkspaceMode) -> Void
-        init(action: @escaping (WorkspaceMode) -> Void) { self.action = action }
-        @objc func changed(_ sender: NSSegmentedControl) { action(sender.selectedSegment == 0 ? .whiteboard : .notes) }
     }
 }

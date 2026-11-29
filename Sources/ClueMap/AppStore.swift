@@ -65,6 +65,25 @@ final class AppStore: ObservableObject {
     }
     private var noteEditOrigins: [NoteID: NoteContent] = [:]
     private var notesUndoBoardID: UUID?
+    private var noteRedirects: [NoteID: NoteID] = [:]
+    private var retiredNoteReferences = Set<NoteID>()
+    private struct UndoRoute {
+        let id: UUID
+        let boardID: UUID
+        let sequence: Int
+    }
+    private var undoRoutes: [UUID: [UndoRoute]] = [:]
+    private var redoRoutes: [UUID: [UndoRoute]] = [:]
+    private var undoSequence = 0
+    private var transferBoards = Set<UUID>()
+    private var lastTransferManagerBoardID: UUID?
+    private struct TransferDelta {
+        let from: NoteID
+        let destinationBoardID: UUID
+        let insertionIndex: Int
+        let restoredConnections: [Connection]
+        var restoredConnectionIndices: [UUID: Int] = [:]
+    }
     private struct NotesImportContext {
         let selectedNote: NoteID?
         let selectedBoardID: UUID?
@@ -108,8 +127,13 @@ final class AppStore: ObservableObject {
     }
 
     var undoManager: UndoManager {
+        if !transferBoards.isEmpty, let id = lastTransferManagerBoardID { return manager(for: id) }
         let owner = mode == .notes ? notesUndoBoardID ?? selectedNote?.boardID ?? currentBoard?.id : currentBoard?.id
         guard let id = owner else { return UndoManager() }
+        return manager(for: id)
+    }
+
+    private func manager(for id: UUID) -> UndoManager {
         if let existing = undoManagers[id] { return existing }
         let manager = UndoManager()
         manager.levelsOfUndo = 100
@@ -146,6 +170,7 @@ final class AppStore: ObservableObject {
     func createBoard(name: String = "New Board") {
         guard !loadFailed, !isClosing else { return }
         checkpointNoteNavigation()
+        if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
         endConnectionEdit()
         let board = ClueBoard(name: name)
@@ -161,9 +186,12 @@ final class AppStore: ObservableObject {
     func selectBoard(_ id: UUID) {
         guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
         checkpointNoteNavigation()
+        if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
         endConnectionEdit()
         workspace.selectedBoardID = id
+        transferBoards.removeAll()
+        lastTransferManagerBoardID = nil
         notesShowsAll = false
         notesUndoBoardID = nil
         canvasFocusNote = nil
@@ -235,7 +263,9 @@ final class AppStore: ObservableObject {
         saveCard(draft, in: ownerID)
     }
 
-    func saveCard(_ draft: ClueCard, in boardID: UUID) {
+    func saveCard(_ draft: ClueCard, in originalBoardID: UUID) {
+        let reference = resolveNoteReference(NoteID(boardID: originalBoardID, cardID: draft.id))
+        let boardID = reference.boardID
         guard workspace.boards.first(where: { $0.id == boardID })?.cards.contains(where: { $0.id == draft.id }) == true else { return }
         mutateBoard(id: boardID, action: "Edit card") { board in
             guard let index = board.cards.firstIndex(where: { $0.id == draft.id }) else { return }
@@ -254,6 +284,7 @@ final class AppStore: ObservableObject {
         canvasFocusNote = nil
         guard workspace.mode != mode else { return }
         checkpointNoteNavigation()
+        if self.mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
         endConnectionEdit()
         selectedConnectionID = nil
@@ -271,20 +302,26 @@ final class AppStore: ObservableObject {
     }
 
     func selectNote(_ reference: NoteID?) {
-        guard !isClosing, reference.map({ card(for: $0) != nil }) ?? true else { return }
-        guard selectedNote != reference else { return }
+        guard !isClosing, reference.map({ card(for: resolveNoteReference($0)) != nil }) ?? true else { return }
+        guard selectedNote != reference.map(resolveNoteReference) else { return }
         checkpointNoteNavigation()
-        selectedNote = reference
+        let target = reference.map(resolveNoteReference)
+        if let current = selectedNote, current != target { finishNavigationSession(current) }
+        selectedNote = target
+        if let target, !transferBoards.contains(target.boardID) { transferBoards.removeAll(); lastTransferManagerBoardID = nil }
     }
 
     @discardableResult
     func createNote() -> NoteID? {
-        guard !isClosing, !loadFailed, let owner = noteCreationBoard else { return nil }
+        guard !isClosing, !loadFailed else { return nil }
         checkpointNoteNavigation()
+        guard let owner = noteCreationBoard else { return nil }
+        if let current = selectedNote { finishNavigationSession(current) }
         return insertNote(blocks: [ContentBlock(kind: .text)], header: "", boardID: owner.id, center: owner.viewport.origin)
     }
 
-    func saveNote(_ reference: NoteID, draft: ClueCard, final: Bool) {
+    func saveNote(_ original: NoteID, draft: ClueCard, final: Bool) {
+        let reference = resolveNoteReference(original)
         guard !loadFailed, draft.id == reference.cardID, let current = card(for: reference) else {
             noteEditOrigins[reference] = nil
             return
@@ -300,7 +337,8 @@ final class AppStore: ObservableObject {
         if final { finishNoteEditing(reference) }
     }
 
-    func finishNoteEditing(_ reference: NoteID) {
+    func finishNoteEditing(_ original: NoteID) {
+        let reference = resolveNoteReference(original)
         guard let original = noteEditOrigins.removeValue(forKey: reference),
               var before = workspace.boards.first(where: { $0.id == reference.boardID }),
               let index = before.cards.firstIndex(where: { $0.id == reference.cardID }),
@@ -310,9 +348,12 @@ final class AppStore: ObservableObject {
         registerUndo(before: before, action: "Edit note")
     }
 
-    func deleteNote(_ reference: NoteID) {
-        guard !isClosing, card(for: reference) != nil else { return }
+    func deleteNote(_ original: NoteID) {
+        guard !isClosing, card(for: resolveNoteReference(original)) != nil else { return }
         checkpointNoteNavigation()
+        let reference = resolveNoteReference(original)
+        retiredNoteReferences.insert(reference)
+        guard card(for: reference) != nil else { return }
         CardDraftSession.cancel(cardID: reference.cardID, namespace: noteNamespace(for: reference))
         noteEditOrigins[reference] = nil
         mutateBoard(id: reference.boardID, action: "Delete note") { board in
@@ -326,9 +367,12 @@ final class AppStore: ObservableObject {
         repairNoteSelection()
     }
 
-    func showNoteInWhiteboard(_ reference: NoteID) {
-        guard !isClosing, card(for: reference) != nil else { return }
+    func showNoteInWhiteboard(_ original: NoteID) {
+        guard !isClosing, card(for: resolveNoteReference(original)) != nil else { return }
         checkpointNoteNavigation()
+        let reference = resolveNoteReference(original)
+        guard card(for: reference) != nil else { return }
+        finishNavigationSession(reference)
         closeFloatingEditor()
         endConnectionEdit()
         workspace.selectedBoardID = reference.boardID
@@ -343,6 +387,149 @@ final class AppStore: ObservableObject {
 
     func noteNamespace(for reference: NoteID) -> String {
         assets.directoryURL.absoluteString + "#" + reference.boardID.uuidString
+    }
+
+    func resolveNoteReference(_ original: NoteID) -> NoteID {
+        var current = original
+        var visited = Set<NoteID>()
+        while let next = noteRedirects[current], next != current, visited.insert(current).inserted { current = next }
+        return current
+    }
+
+    @discardableResult
+    func saveEditorDraft(_ original: NoteID, draft: ClueCard, destinationBoardID: UUID, final: Bool) -> NoteID? {
+        let reference = resolveNoteReference(original)
+        guard !loadFailed, draft.id == reference.cardID, card(for: reference) != nil else { return nil }
+        let changingFolder = destinationBoardID != reference.boardID
+        let followsEditor = editor.map { resolveNoteReference($0.reference) == reference } == true
+            || (mode == .notes && selectedNote.map(resolveNoteReference) == reference)
+            || (editor == nil && mode == .whiteboard && currentBoard?.id == reference.boardID
+                && selectedCardID == reference.cardID)
+        // Typed contents survive a destination that became invalid after the
+        // picker was shown, including a collision created while media loaded.
+        saveNote(reference, draft: draft, final: final || changingFolder)
+        var saved = reference
+        if changingFolder {
+            if let moved = performTransfer(reference, to: destinationBoardID, follow: followsEditor) { saved = moved }
+        }
+        if final, let request = editor, resolveNoteReference(request.reference) == saved { editor = nil }
+        return saved
+    }
+
+    @discardableResult
+    func moveNote(_ original: NoteID, to destinationBoardID: UUID) -> NoteID? {
+        guard !isClosing, card(for: resolveNoteReference(original)) != nil else { return nil }
+        checkpointNoteNavigation()
+        let reference = resolveNoteReference(original)
+        guard card(for: reference) != nil else { return nil }
+        finishNoteEditing(reference)
+        if reference.boardID == destinationBoardID { return reference }
+        return performTransfer(reference, to: destinationBoardID)
+    }
+
+    private func performTransfer(_ reference: NoteID, to destinationBoardID: UUID, follow: Bool = true) -> NoteID? {
+        guard let destination = workspace.boards.first(where: { $0.id == destinationBoardID }) else {
+            errorMessage = "The selected folder is no longer available. Your content remains in its original folder."
+            return nil
+        }
+        guard !destination.cards.contains(where: { $0.id == reference.cardID }) else {
+            errorMessage = "That folder already contains a card with the same identity. Your content remains in its original folder."
+            return nil
+        }
+        let delta = TransferDelta(from: reference, destinationBoardID: destinationBoardID,
+                                  insertionIndex: destination.cards.count, restoredConnections: [])
+        guard let inverse = applyTransfer(delta, follow: follow) else { return nil }
+        if follow {
+            transferBoards.formUnion([reference.boardID, destinationBoardID])
+            lastTransferManagerBoardID = reference.boardID
+        }
+        registerTransferUndo(inverse, managerBoardID: reference.boardID)
+        return NoteID(boardID: destinationBoardID, cardID: reference.cardID)
+    }
+
+    /// A reversible ownership delta carries only the Card and its incident
+    /// edges. It never restores entire source/target Board snapshots.
+    private func applyTransfer(_ delta: TransferDelta, follow: Bool = true) -> TransferDelta? {
+        let reference = resolveNoteReference(delta.from)
+        guard reference.boardID != delta.destinationBoardID,
+              let sourceIndex = workspace.boards.firstIndex(where: { $0.id == reference.boardID }),
+              let targetIndex = workspace.boards.firstIndex(where: { $0.id == delta.destinationBoardID }),
+              let cardIndex = workspace.boards[sourceIndex].cards.firstIndex(where: { $0.id == reference.cardID }) else { return nil }
+        guard !workspace.boards[targetIndex].cards.contains(where: { $0.id == reference.cardID }) else {
+            errorMessage = "The card cannot change folders because its identity is already in the destination."
+            return nil
+        }
+        let destinationReference = NoteID(boardID: delta.destinationBoardID, cardID: reference.cardID)
+        let destinationOwner = resolveNoteReference(destinationReference)
+        let reserved = retiredNoteReferences.contains(destinationReference)
+            || noteRedirects.values.contains { resolveNoteReference($0) == destinationReference }
+        guard destinationOwner == reference || (destinationOwner == destinationReference && !reserved) else {
+            errorMessage = "That folder identity still belongs to another moved card. Your content remains in its original folder."
+            return nil
+        }
+        CardDraftSession.cancel(cardID: reference.cardID, namespace: noteNamespace(for: destinationReference))
+        var source = workspace.boards[sourceIndex]
+        var target = workspace.boards[targetIndex]
+        let moved = source.cards.remove(at: cardIndex)
+        let detached = source.connections.filter { $0.a == moved.id || $0.b == moved.id }
+        let detachedIndices = Dictionary(uniqueKeysWithValues: source.connections.enumerated().compactMap { index, edge in
+            edge.a == moved.id || edge.b == moved.id ? (edge.id, index) : nil
+        })
+        source.connections.removeAll { $0.a == moved.id || $0.b == moved.id }
+        target.cards.insert(moved, at: min(max(0, delta.insertionIndex), target.cards.count))
+        let cards = Set(target.cards.map(\.id))
+        let restoredEdges = delta.restoredConnections.sorted {
+            (delta.restoredConnectionIndices[$0.id] ?? Int.max) < (delta.restoredConnectionIndices[$1.id] ?? Int.max)
+        }
+        for edge in restoredEdges where cards.contains(edge.a) && cards.contains(edge.b) {
+            guard !target.connections.contains(where: { $0.id == edge.id || $0.connects(edge.a, edge.b) }) else { continue }
+            target.connections.insert(edge, at: min(delta.restoredConnectionIndices[edge.id] ?? target.connections.count, target.connections.count))
+        }
+        var document = workspace
+        document.boards[sourceIndex] = source
+        document.boards[targetIndex] = target
+        workspace = document
+        let movedReference = NoteID(boardID: target.id, cardID: moved.id)
+        let redirectedKeys = noteRedirects.keys.filter { resolveNoteReference($0) == reference }
+        for key in redirectedKeys { noteRedirects[key] = key == movedReference ? nil : movedReference }
+        noteRedirects[reference] = movedReference
+        noteRedirects[movedReference] = nil
+        noteEditOrigins[reference] = nil
+        CardDraftSession.relocate(cardID: moved.id, fromNamespace: noteNamespace(for: reference),
+                                  toNamespace: noteNamespace(for: movedReference), reference: movedReference)
+        if follow {
+            notesUndoBoardID = target.id
+            workspace.selectedBoardID = target.id
+            selectedNote = movedReference
+            if mode == .whiteboard {
+                selectedCardID = moved.id
+                canvasFocusNote = movedReference
+            }
+            selectedConnectionID = nil
+            isConnectionInspectorVisible = false
+        }
+        if let request = editor, resolveNoteReference(request.reference) == movedReference {
+            editor = EditorRequest(id: moved.id, boardID: target.id, card: moved)
+        }
+        scheduleSave()
+        return TransferDelta(from: movedReference, destinationBoardID: source.id,
+                             insertionIndex: cardIndex, restoredConnections: detached, restoredConnectionIndices: detachedIndices)
+    }
+
+    private func registerTransferUndo(_ delta: TransferDelta, managerBoardID: UUID, route: UndoRoute? = nil) {
+        let manager = manager(for: managerBoardID)
+        let entry = recordUndoRoute(manager: manager, boardID: managerBoardID, existing: route)
+        let standalone = !manager.isUndoing && !manager.isRedoing
+        if standalone { manager.beginUndoGrouping() }
+        manager.registerUndo(withTarget: self) { target in
+            MainActor.assumeIsolated {
+                guard let inverse = target.applyTransfer(delta) else { return }
+                target.lastTransferManagerBoardID = managerBoardID
+                target.registerTransferUndo(inverse, managerBoardID: managerBoardID, route: entry)
+            }
+        }
+        manager.setActionName("Move note")
+        if standalone { manager.endUndoGrouping() }
     }
 
     private func card(for reference: NoteID) -> ClueCard? {
@@ -371,6 +558,12 @@ final class AppStore: ObservableObject {
         guard let request = editor else { return }
         CardDraftSession.requestSave(cardID: request.id, namespace: noteNamespace(for: request.reference))
         editor = nil
+    }
+
+    private func finishNavigationSession(_ original: NoteID) {
+        let reference = resolveNoteReference(original)
+        CardDraftSession.requestSave(cardID: reference.cardID, namespace: noteNamespace(for: reference))
+        finishNoteEditing(reference)
     }
 
     @discardableResult
@@ -500,6 +693,11 @@ final class AppStore: ObservableObject {
             return
         }
         if let id = selectedCardID {
+            if let boardID = currentBoard?.id {
+                let reference = NoteID(boardID: boardID, cardID: id)
+                retiredNoteReferences.insert(reference)
+                CardDraftSession.cancel(cardID: id, namespace: noteNamespace(for: reference))
+            }
             mutateBoard(action: "Delete card") { board in
                 board.cards.removeAll { $0.id == id }
                 board.connections.removeAll { $0.a == id || $0.b == id }
@@ -617,7 +815,7 @@ final class AppStore: ObservableObject {
             manager.undo()
         } else {
             checkpointNoteNavigation()
-            undoManager.undo()
+            routedManager(redo: false).undo()
             undoRevision += 1
         }
     }
@@ -628,7 +826,7 @@ final class AppStore: ObservableObject {
             manager.redo()
         } else {
             checkpointNoteNavigation()
-            undoManager.redo()
+            routedManager(redo: true).redo()
             undoRevision += 1
         }
     }
@@ -638,6 +836,7 @@ final class AppStore: ObservableObject {
     }
 
     func importMedia(_ urls: [URL], at point: MapPoint? = nil, into cardID: UUID? = nil) {
+        if mode == .notes { checkpointNoteNavigation() }
         guard !isClosing, let owner = mode == .notes ? noteCreationBoard : currentBoard else { return }
         let boardID = owner.id
         let placement = point ?? (mode == .notes ? owner.viewport.origin : visibleCenter)
@@ -661,6 +860,7 @@ final class AppStore: ObservableObject {
     }
 
     func importImageData(_ data: Data, at point: MapPoint? = nil, into cardID: UUID? = nil) {
+        if mode == .notes { checkpointNoteNavigation() }
         guard !isClosing, let owner = mode == .notes ? noteCreationBoard : currentBoard else { return }
         let boardID = owner.id
         let placement = point ?? (mode == .notes ? owner.viewport.origin : visibleCenter)
@@ -696,8 +896,10 @@ final class AppStore: ObservableObject {
         let isLink = Self.webURL(text) != nil && !text.contains("\n")
         let block = isLink ? ContentBlock(kind: .link, url: text) : ContentBlock(kind: .text, text: text)
         let header = isLink ? (Self.webURL(text)?.host ?? "Link") : String(text.split(separator: "\n").first.map(String.init)?.prefix(32) ?? "New Card")
-        if mode == .notes, let owner = noteCreationBoard {
+        if mode == .notes {
             checkpointNoteNavigation()
+            guard let owner = noteCreationBoard else { return }
+            if let current = selectedNote { finishNavigationSession(current) }
             _ = insertNote(blocks: [block], header: header, boardID: owner.id, center: owner.viewport.origin)
         } else { _ = createCard(at: point, blocks: [block], header: header) }
     }
@@ -753,12 +955,13 @@ final class AppStore: ObservableObject {
 
     private func appendImported(_ blocks: [ContentBlock], at point: MapPoint?, into cardID: UUID?, boardID: UUID,
                                 notesContext: NotesImportContext? = nil) {
-        guard !blocks.isEmpty, let owner = workspace.boards.first(where: { $0.id == boardID }) else { return }
+        let resolvedBoardID = cardID.map { resolveNoteReference(NoteID(boardID: boardID, cardID: $0)).boardID } ?? boardID
+        guard !blocks.isEmpty, let owner = workspace.boards.first(where: { $0.id == resolvedBoardID }) else { return }
         if let id = cardID {
             // A targeted import is not a request to create another Card when
             // the original Note has since been deleted.
             guard owner.cards.contains(where: { $0.id == id }) else { return }
-            mutateBoard(id: boardID, action: "Add media") { board in
+            mutateBoard(id: resolvedBoardID, action: "Add media") { board in
                 guard let index = board.cards.firstIndex(where: { $0.id == id }) else { return }
                 board.cards[index].content.append(contentsOf: blocks)
             }
@@ -787,25 +990,47 @@ final class AppStore: ObservableObject {
         scheduleSave()
     }
 
-    private func registerUndo(before: ClueBoard, action: String) {
-        let manager: UndoManager
-        if let existing = undoManagers[before.id] { manager = existing }
-        else { manager = UndoManager(); manager.levelsOfUndo = 100; manager.groupsByEvent = false; undoManagers[before.id] = manager }
+    private func registerUndo(before: ClueBoard, action: String, route: UndoRoute? = nil, expectedCardIDs: Set<UUID>? = nil) {
+        let manager = manager(for: before.id)
+        let expected = expectedCardIDs ?? Set(workspace.boards.first(where: { $0.id == before.id })?.cards.map(\.id) ?? [])
+        let entry = recordUndoRoute(manager: manager, boardID: before.id, existing: route)
         let standalone = !manager.isUndoing && !manager.isRedoing
         if standalone { manager.beginUndoGrouping() }
         manager.registerUndo(withTarget: self) { target in
-            MainActor.assumeIsolated { target.restoreBoard(before, action: action) }
+            MainActor.assumeIsolated { target.restoreBoard(before, action: action, route: entry, expectedCardIDs: expected) }
         }
         manager.setActionName(action)
         if standalone { manager.endUndoGrouping() }
     }
 
-    private func restoreBoard(_ snapshot: ClueBoard, action: String) {
+    private func restoreBoard(_ snapshot: ClueBoard, action: String, route: UndoRoute? = nil, expectedCardIDs: Set<UUID>) {
         guard let index = workspace.boards.firstIndex(where: { $0.id == snapshot.id }) else { return }
         let current = workspace.boards[index]
-        registerUndo(before: current, action: action)
         var restored = snapshot
         restored.viewport = current.viewport
+        restored.cards.removeAll { resolveNoteReference(NoteID(boardID: snapshot.id, cardID: $0.id)).boardID != snapshot.id }
+        // A Board's older history cannot remove Cards that arrived later
+        // through a transfer, or recreate Cards that now belong elsewhere.
+        let arrivals = current.cards.filter { card in
+            let reference = NoteID(boardID: current.id, cardID: card.id)
+            return !expectedCardIDs.contains(card.id) && noteRedirects.values.contains { resolveNoteReference($0) == reference }
+        }
+        for card in arrivals {
+            if let existing = restored.cards.firstIndex(where: { $0.id == card.id }) { restored.cards[existing] = card }
+            else { restored.cards.append(card) }
+        }
+        let cardIDs = Set(restored.cards.map(\.id))
+        for removed in current.cards where !cardIDs.contains(removed.id) {
+            retiredNoteReferences.insert(NoteID(boardID: current.id, cardID: removed.id))
+        }
+        restored.connections.removeAll { !cardIDs.contains($0.a) || !cardIDs.contains($0.b) }
+        let arrivalIDs = Set(arrivals.map(\.id))
+        for edge in current.connections where arrivalIDs.contains(edge.a) || arrivalIDs.contains(edge.b) {
+            if cardIDs.contains(edge.a), cardIDs.contains(edge.b), !restored.connections.contains(where: { $0.id == edge.id }) {
+                restored.connections.append(edge)
+            }
+        }
+        registerUndo(before: current, action: action, route: route, expectedCardIDs: cardIDs)
         workspace.boards[index] = restored
         for card in restored.cards {
             let reference = NoteID(boardID: restored.id, cardID: card.id)
@@ -816,6 +1041,41 @@ final class AppStore: ObservableObject {
         } else { clearSelection() }
         repairNoteSelection()
         scheduleSave()
+    }
+
+    private func recordUndoRoute(manager: UndoManager, boardID: UUID, existing: UndoRoute?) -> UndoRoute {
+        let route: UndoRoute
+        if let existing { route = existing }
+        else { undoSequence += 1; route = UndoRoute(id: UUID(), boardID: boardID, sequence: undoSequence) }
+        if manager.isUndoing {
+            undoRoutes[boardID]?.removeAll { $0.id == route.id }
+            redoRoutes[boardID, default: []].append(route)
+        } else if manager.isRedoing {
+            redoRoutes[boardID]?.removeAll { $0.id == route.id }
+            undoRoutes[boardID, default: []].append(route)
+        } else {
+            redoRoutes[boardID] = []
+            undoRoutes[boardID, default: []].append(route)
+        }
+        if transferBoards.contains(boardID) { lastTransferManagerBoardID = boardID }
+        return route
+    }
+
+    /// A transfer spans two Boards. While following that transaction, command
+    /// Undo/Redo routes to its chronological owner rather than whichever folder
+    /// became selected after the move. Explicit folder selection exits this
+    /// context and retains the original per-Board history behavior.
+    private func routedManager(redo: Bool) -> UndoManager {
+        guard !transferBoards.isEmpty else { return undoManager }
+        let candidates = transferBoards.compactMap { boardID -> UndoRoute? in
+            let candidate = manager(for: boardID)
+            guard redo ? candidate.canRedo : candidate.canUndo else { return nil }
+            return redo ? redoRoutes[boardID]?.last : undoRoutes[boardID]?.last
+        }
+        let route = redo ? candidates.min(by: { $0.sequence < $1.sequence }) : candidates.max(by: { $0.sequence < $1.sequence })
+        guard let route else { return undoManager }
+        lastTransferManagerBoardID = route.boardID
+        return manager(for: route.boardID)
     }
 
     private func scheduleSave() {

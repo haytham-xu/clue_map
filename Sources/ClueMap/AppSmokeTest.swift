@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-folders") {
+            await runFolderChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-notes") {
             await runNotesChecks(store: store, reportURL: reportURL)
             return
@@ -189,7 +193,11 @@ enum AppSmokeTest {
                 await settle()
                 if let sheet = cardEditorWindow(excluding: window) {
                     checks["native_mixed_content_editor"] = true
-                    checks["editor_has_no_type_dropdown"] = sheet.contentView.map { !containsPopup(in: $0) } ?? false
+                    checks["editor_has_no_type_dropdown"] = sheet.contentView.map { view in
+                        !nativeViews(NSPopUpButton.self, in: view).contains { popup in
+                            popup.itemTitles.contains("Text") && popup.itemTitles.contains("Image")
+                        }
+                    } ?? false
                     try screenshot(to: reportURL.appendingPathComponent("clue-map-editor.png"), window: sheet)
                 } else { checks["native_mixed_content_editor"] = false }
                 store.editor = nil
@@ -262,6 +270,148 @@ enum AppSmokeTest {
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
 
+    private static func runFolderChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let root = window.contentView else { throw SmokeError("No folder test window") }
+            window.setContentSize(NSSize(width: 1320, height: 850))
+            window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+            let whiteboard = try require(findButton(in: root, identifier: "clue-map-mode-whiteboard"), "No sidebar Whiteboard button")
+            let notes = try require(findButton(in: root, identifier: "clue-map-mode-notes"), "No sidebar Notes button")
+            let wbRect = whiteboard.convert(whiteboard.bounds, to: root)
+            let notesRect = notes.convert(notes.bounds, to: root)
+            checks["modes_are_in_left_drawer"] = wbRect.maxX < 220 && notesRect.maxX < 220
+            checks["toolbar_mode_switch_removed"] = !nativeViews(NSSegmentedControl.self, in: root).contains { $0.label(forSegment: 0) == "Whiteboard" }
+            store.isSidebarCollapsed = true; await settle()
+            let railNotes = try require(findButton(in: root, identifier: "clue-map-mode-notes"), "No collapsed Notes button")
+            checks["collapsed_modes_keep_icons_and_labels"] = railNotes.title.isEmpty && railNotes.image != nil && railNotes.accessibilityLabel() == "Notes"
+            railNotes.performClick(nil); await settle()
+            checks["collapsed_notes_mode_works"] = store.mode == .notes
+            findButton(in: root, identifier: "clue-map-mode-whiteboard")?.performClick(nil); await settle()
+            checks["collapsed_whiteboard_mode_works"] = store.mode == .whiteboard
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-mode-rail.png"), window: window)
+            store.isSidebarCollapsed = false
+            store.createBoard(name: "Source Folder")
+            let sourceID = try require(store.currentBoard?.id, "No source folder")
+            let textBlock = ContentBlock(kind: .text, text: "Evidence gathered from the project wiki.")
+            let cardID = try require(store.createCard(blocks: [textBlock], header: "Original title"), "No source card")
+            var detailedCard = try require(store.currentBoard?.cards.first(where: { $0.id == cardID }), "No details fixture")
+            detailedCard.details = [ContentBlock(kind: .text, text: "Extra context remains independently collapsible.")]
+            store.saveCard(detailedCard)
+            let peerID = try require(store.createCard(header: "Related clue"), "No peer")
+            store.connect(cardID, from: .right, peerID, to: .left)
+            let originalEdges = store.currentBoard?.connections ?? []
+            store.createBoard(name: "Target Folder")
+            let targetID = try require(store.currentBoard?.id, "No target folder")
+            store.selectBoard(sourceID); store.editCard(cardID); await settle()
+            let editor = try require(cardEditorWindow(excluding: window), "No split panel editor")
+            let editorRoot = try require(editor.contentView, "No panel content")
+            checks["whiteboard_editor_is_wide_split"] = editorRoot.bounds.width >= 1000
+            let title = try require(nativeViews(NSTextField.self, in: editorRoot).first { $0.placeholderString == "Title (optional)" }, "No panel title field")
+            let previewBefore = try previewPixels(editorRoot)
+            title.stringValue = "Live preview title"
+            title.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: title))
+            await settle()
+            checks["panel_preview_updates_before_save"] = try previewPixels(editorRoot) != previewBefore
+                && store.currentBoard?.cards.first(where: { $0.id == cardID })?.header == "Original title"
+            let detailsPreviewBefore = try previewPixels(editorRoot)
+            findButton(in: editorRoot, identifier: "clue-map-disclosure-" + cardID.uuidString)?.performClick(nil)
+            await settle()
+            checks["preview_details_does_not_change_canvas_disclosure"] = try previewPixels(editorRoot) != detailsPreviewBefore
+                && store.currentBoard?.cards.first(where: { $0.id == cardID })?.isDetailsExpanded == false
+            checks["panel_folder_picker_works"] = selectFolder("Target Folder", in: editorRoot)
+            await settle()
+            checks["panel_folder_change_is_staged"] = store.currentBoard?.cards.contains(where: { $0.id == cardID }) == true
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-split-editor.png"), window: editor)
+            findButton(in: editorRoot, identifier: "clue-map-editor-cancel")?.performClick(nil); await settle()
+            checks["panel_cancel_discards_content_and_folder"] = store.currentBoard?.cards.first(where: { $0.id == cardID })?.header == "Original title"
+                && store.currentBoard?.connections == originalEdges
+            store.editCard(cardID); await settle()
+            let moveEditor = try require(cardEditorWindow(excluding: window)?.contentView, "No move panel")
+            guard selectFolder("Target Folder", in: moveEditor) else { throw SmokeError("Cannot choose target folder") }
+            findButton(in: moveEditor, identifier: "clue-map-editor-done")?.performClick(nil); await settle()
+            checks["panel_done_moves_same_card_and_follows"] = store.currentBoard?.id == targetID && store.selectedCardID == cardID
+                && store.currentBoard?.cards.contains(where: { $0.id == cardID }) == true && store.editor == nil
+            checks["transfer_detaches_source_edges"] = store.workspace.boards.first(where: { $0.id == sourceID })?.connections.isEmpty == true
+            window.makeFirstResponder(nil); store.undo(); await settle()
+            checks["transfer_undo_restores_source_edges"] = store.currentBoard?.id == sourceID
+                && store.currentBoard?.connections == originalEdges && store.currentBoard?.cards.contains(where: { $0.id == cardID }) == true
+            store.redo(); await settle()
+            checks["transfer_redo_returns_to_destination"] = store.currentBoard?.id == targetID && store.currentBoard?.cards.contains(where: { $0.id == cardID }) == true
+            store.setMode(.notes); await settle()
+            let ref = NoteID(boardID: targetID, cardID: cardID)
+            store.selectNote(ref); await settle()
+            let noteCard = try require(store.selectedNoteCard, "No moved Note")
+            let session = CardDraftSession.reusable(card: noteCard, namespace: store.noteNamespace(for: ref),
+                reportError: { store.errorMessage = $0 }, location: ref,
+                folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) },
+                save: { store.saveNote(ref, draft: $0, final: true) })
+            checks["pending_import_begins_before_move"] = session.beginImport()
+            let noteText = try require(nativeViews(NSTextView.self, in: root).first { $0.identifier?.rawValue == "clue-map-note-text-" + textBlock.id.uuidString }, "No native Notes edit field")
+            let notePreviewBefore = try previewPixels(root, fraction: 0.27)
+            window.makeFirstResponder(noteText)
+            noteText.setSelectedRange(NSRange(location: (noteText.string as NSString).length, length: 0))
+            noteText.insertText(" Updated while editing.", replacementRange: NSRange(location: NSNotFound, length: 0))
+            await settle()
+            checks["notes_split_live_preview_and_autosave"] = try previewPixels(root, fraction: 0.27) != notePreviewBefore
+                && store.selectedNoteCard?.content.first?.text.contains("Updated while editing.") == true
+            guard selectFolder("Source Folder", in: root) else { throw SmokeError("No Notes folder picker") }
+            await settle()
+            let movedRef = NoteID(boardID: sourceID, cardID: cardID)
+            checks["notes_folder_move_keeps_active_draft"] = store.selectedNote == movedRef && session.location == movedRef
+                && session.importsInFlight == 1 && store.editor == nil
+            session.completeImport([ContentBlock(kind: .text, text: "Media import arrived at the new folder.")],
+                isDetails: false, anchor: .after(textBlock.id, in: session.draft.content))
+            await settle()
+            checks["late_import_saves_in_new_folder"] = store.selectedNoteCard?.content.contains { $0.text == "Media import arrived at the new folder." } == true
+                && store.workspace.boards.first(where: { $0.id == targetID })?.cards.contains(where: { $0.id == cardID }) == false
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-split.png"), window: window)
+            window.setContentSize(NSSize(width: 960, height: 660)); await settle()
+            checks["compact_notes_keeps_split_and_window_size"] = abs(root.bounds.width - 960) < 1
+                && nativeViews(NSSplitView.self, in: root).filter { $0.isVertical && $0.subviews.count >= 2 }.count >= 2
+            let compactText = nativeViews(GrowingNoteTextEditor.GrowingTextView.self, in: root)
+            checks["compact_notes_text_wraps_at_visible_width"] = !compactText.isEmpty && compactText.allSatisfy { text in
+                abs((text.textContainer?.containerSize.width ?? 0) - (text.bounds.width - text.textContainerInset.width * 2)) < 1
+            }
+            try JSONSerialization.data(withJSONObject: compactText.map { text in
+                ["viewWidth": text.bounds.width, "containerWidth": text.textContainer?.containerSize.width ?? 0]
+            }, options: [.prettyPrinted]).write(to: reportURL.appendingPathComponent("compact-layout.json"))
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-compact.png"), window: window)
+            CardDraftSession.checkpointAllOpenSessions(); await store.flush()
+            let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
+            checks["folder_move_content_persists"] = reopened?.boards.first(where: { $0.id == sourceID })?.cards.first(where: { $0.id == cardID })?.content.contains { $0.text == "Media import arrived at the new folder." } == true
+            checks["notes_media_picker_can_open_in_split_editor"] = pressAccessibleButton(in: root, label: "Insert an image here")
+            await settle()
+            checks["notes_quit_has_pending_picker_to_drain"] = window.attachedSheet is NSOpenPanel && session.importsInFlight == 1
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
+    private static func selectFolder(_ title: String, in root: NSView) -> Bool {
+        guard let picker = nativeViews(NSPopUpButton.self, in: root).first(where: { $0.itemTitles.contains(title) }),
+              let item = picker.item(withTitle: title), item.isEnabled else { return false }
+        picker.selectItem(withTitle: title)
+        if let action = item.action { return NSApp.sendAction(action, to: item.target, from: item) }
+        if let action = picker.action { return NSApp.sendAction(action, to: picker.target, from: picker) }
+        return false
+    }
+
+    private static func previewPixels(_ root: NSView, fraction: CGFloat = 0.4) throws -> Data {
+        root.layoutSubtreeIfNeeded()
+        let region = CGRect(x: root.bounds.width * (1 - fraction), y: 0, width: root.bounds.width * fraction, height: root.bounds.height)
+        guard let bitmap = root.bitmapImageRepForCachingDisplay(in: region) else { throw SmokeError("Cannot capture live preview") }
+        root.cacheDisplay(in: region, to: bitmap)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw SmokeError("No preview pixels") }
+        return data
+    }
+
     private static func runNotesChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
         var messages: [String] = []
@@ -272,14 +422,12 @@ enum AppSmokeTest {
                   let firstText = source.content.first(where: { $0.kind == .text }),
                   let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
                   let root = window.contentView, let originalCanvas = findCanvas(in: root),
-                  let mode = nativeViews(NSSegmentedControl.self, in: root).first(where: { $0.identifier?.rawValue == "clue-map-workspace-mode" }),
-                  let modeAction = mode.action else { throw SmokeError("No Notes mode test shell") }
+                  let mode = findButton(in: root, identifier: "clue-map-mode-notes") else { throw SmokeError("No Notes mode test shell") }
             let reference = NoteID(boardID: originalBoard.id, cardID: source.id)
             window.setContentSize(NSSize(width: 1320, height: 850))
             await settle()
             let cameraBefore = originalCanvas.cameraViewport
-            mode.selectedSegment = 1
-            NSApp.sendAction(modeAction, to: mode.target, from: mode)
+            mode.performClick(nil)
             await settle()
             checks["notes_is_a_peer_page"] = store.mode == .notes && findCanvas(in: root) == nil
             checks["notes_keeps_current_board_scope"] = !store.notesShowsAll && store.currentBoard?.id == originalBoard.id
@@ -960,7 +1108,7 @@ enum AppSmokeTest {
 
     private static func cardEditorWindow(excluding main: NSWindow) -> NSWindow? {
         NSApp.windows.first { $0.isVisible && $0 !== main && $0.contentView != nil
-            && $0.frame.width >= 600 && $0.frame.width <= 760 && $0.frame.height >= 300 }
+            && $0.accessibilityLabel() == "Card editor" }
     }
 
     private static func pressAccessibleButton(in view: NSView, label: String) -> Bool {

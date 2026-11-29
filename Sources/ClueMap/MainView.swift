@@ -66,6 +66,10 @@ struct MainView: View {
                     sidebarToggle
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
+            VStack(spacing: 4) {
+                modeButton(.whiteboard, title: "Whiteboard", symbol: "rectangle.3.group")
+                modeButton(.notes, title: "Notes", symbol: "doc.text")
+            }.padding(.horizontal, 10).padding(.bottom, 20)
             if store.mode == .notes {
                 Button { store.showAllNotes() } label: {
                     HStack(spacing: 9) {
@@ -84,18 +88,19 @@ struct MainView: View {
             }
             HStack {
                 if !store.isSidebarCollapsed {
-                    Text("BOARDS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                    Text(store.mode == .notes ? "FOLDERS" : "BOARDS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
                 }
-                Button { store.createBoard() } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
-                    .buttonStyle(.plain).help("New Board · ⇧⌘N").accessibilityLabel("New Board").disabled(!store.isReady)
+                Button { store.createBoard(name: store.mode == .notes ? "New Folder" : "New Board") } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
+                    .buttonStyle(.plain).help(store.mode == .notes ? "New Folder · ⇧⌘N" : "New Board · ⇧⌘N")
+                    .accessibilityLabel(store.mode == .notes ? "New Folder" : "New Board").disabled(!store.isReady)
             }.padding(.horizontal, store.isSidebarCollapsed ? 10 : 20).padding(.bottom, 9)
             ScrollView {
                 VStack(spacing: 5) {
                     ForEach(store.workspace.boards) { board in
                         Button { store.selectBoard(board.id) } label: {
                             HStack(spacing: 9) {
-                                Image(systemName: "rectangle.3.group").font(.system(size: 14)).frame(width: 20)
+                                Image(systemName: store.mode == .notes ? "folder" : "rectangle.3.group").font(.system(size: 14)).frame(width: 20)
                                 if !store.isSidebarCollapsed {
                                     Text(board.name).font(.system(size: 12, weight: boardIsSelected(board.id) ? .medium : .regular)).lineLimit(1)
                                     Spacer(minLength: 0)
@@ -130,6 +135,14 @@ struct MainView: View {
         Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 22, weight: .medium))
             .foregroundStyle(MapTheme.accent).frame(width: 28, height: 30)
     }
+    private func modeButton(_ mode: WorkspaceMode, title: String, symbol: String) -> some View {
+        SidebarModeButton(title: title, symbol: symbol, collapsed: store.isSidebarCollapsed,
+                          selected: store.mode == mode, enabled: store.isReady,
+                          identifier: "clue-map-mode-" + mode.rawValue) { store.setMode(mode) }
+            .frame(height: 38)
+            .background(store.mode == mode ? MapTheme.accent.opacity(0.10) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+    }
     private func boardIsSelected(_ id: UUID) -> Bool {
         store.workspace.selectedBoardID == id && !(store.mode == .notes && store.notesShowsAll)
     }
@@ -148,7 +161,6 @@ struct MainView: View {
                         "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            WorkspaceModePicker(mode: store.mode, action: store.setMode).frame(width: 186, height: 27)
             if store.mode == .whiteboard {
                 PanelIconButton(symbol: "sidebar.right", label: store.isConnectionInspectorVisible ? "Hide connection inspector" : "Show connection inspector",
                             identifier: "clue-map-inspector-toggle", enabled: store.currentConnection != nil) {
@@ -255,6 +267,50 @@ struct PanelIconButton: NSViewRepresentable {
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
         button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(label)
         button.toolTip = label; button.isEnabled = enabled
+    }
+    @MainActor final class Coordinator: NSObject {
+        var action: () -> Void
+        init(action: @escaping () -> Void) { self.action = action }
+        @objc func pressed() { action() }
+    }
+}
+
+struct SidebarModeButton: NSViewRepresentable {
+    let title: String
+    let symbol: String
+    let collapsed: Bool
+    let selected: Bool
+    let enabled: Bool
+    let identifier: String
+    let action: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: title, target: context.coordinator, action: #selector(Coordinator.pressed))
+        button.isBordered = false
+        button.setButtonType(.momentaryPushIn)
+        button.imageScaling = .scaleProportionallyDown
+        updateNSView(button, context: context)
+        return button
+    }
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.action = action
+        button.title = collapsed ? "" : title
+        button.font = .systemFont(ofSize: 12, weight: selected ? .semibold : .regular)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?.withSymbolConfiguration(
+            NSImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+        button.imagePosition = collapsed ? .imageOnly : .imageLeading
+        button.alignment = collapsed ? .center : .left
+        button.contentTintColor = selected ? NSColor(MapTheme.accent) : .labelColor
+        button.isEnabled = enabled
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        button.setAccessibilityIdentifier(identifier)
+        button.setAccessibilityLabel(title)
+        button.setAccessibilityValue(selected ? "Selected" : "")
+        button.toolTip = title + (identifier.hasSuffix("whiteboard") ? " · ⌘1" : " · ⌘2")
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? (collapsed ? 40 : 194), height: proposal.height ?? 38)
     }
     @MainActor final class Coordinator: NSObject {
         var action: () -> Void

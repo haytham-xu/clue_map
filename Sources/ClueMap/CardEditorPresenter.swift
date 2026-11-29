@@ -47,7 +47,8 @@ struct CardEditorPresenter: NSViewRepresentable {
             let reference = request.reference
             cardReference = reference
             let screen = parent.screen?.visibleFrame ?? parent.frame
-            let size = CGSize(width: 640, height: min(730, max(320, screen.height - 24)))
+            let size = CGSize(width: min(1080, max(640, screen.width - 32)),
+                              height: min(730, max(320, screen.height - 24)))
             let center = CGPoint(x: parent.frame.midX, y: parent.frame.midY)
             let origin = CGPoint(x: min(max(screen.minX, center.x - size.width / 2), screen.maxX - size.width),
                                  y: min(max(screen.minY, center.y - size.height / 2), screen.maxY - size.height))
@@ -60,10 +61,8 @@ struct CardEditorPresenter: NSViewRepresentable {
             editor.backgroundColor = .windowBackgroundColor
             editor.delegate = self
             editor.setAccessibilityLabel("Card editor")
-            let hosting = NSHostingView(rootView: CardEditor(card: request.card, assets: store.assets,
-                save: { [weak store] in store?.saveCard($0, in: reference.boardID) }, reportError: { [weak store] in store?.errorMessage = $0 },
-                close: { [weak self] in self?.dismissEditor() }, height: size.height, linkPreviews: store.linkPreviews,
-                namespace: store.noteNamespace(for: reference)))
+            let hosting = NSHostingView(rootView: PresentedCardEditor(store: store, request: request, size: size,
+                close: { [weak self] in self?.dismissEditor() }))
             hosting.wantsLayer = true
             hosting.layer?.cornerRadius = 14
             hosting.layer?.masksToBounds = true
@@ -104,8 +103,8 @@ struct CardEditorPresenter: NSViewRepresentable {
 
         private func dismissEditor() {
             let previous = cardReference
-            if store.editor?.reference == previous { store.editor = nil }
             if let previous { CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous)) }
+            if store.editor?.reference == previous { store.editor = nil }
             closeEditor()
         }
 
@@ -127,5 +126,22 @@ struct CardEditorPresenter: NSViewRepresentable {
             if let deactivation { NotificationCenter.default.removeObserver(deactivation) }
             deactivation = nil
         }
+    }
+}
+
+private struct PresentedCardEditor: View {
+    @ObservedObject var store: AppStore
+    let request: EditorRequest
+    let size: CGSize
+    let close: () -> Void
+
+    var body: some View {
+        CardEditor(card: request.card, assets: store.assets,
+            save: { store.saveCard($0, in: request.boardID) }, reportError: { store.errorMessage = $0 },
+            close: close, height: size.height, linkPreviews: store.linkPreviews,
+            namespace: store.noteNamespace(for: request.reference), folders: store.workspace.boards,
+            location: request.reference,
+            folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) })
+            .frame(width: size.width, height: size.height)
     }
 }

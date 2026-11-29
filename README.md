@@ -6,11 +6,11 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 
 ## Workspace
 
-Switch between **Whiteboard** and **Notes** in the toolbar or with Command-1 / Command-2. Both pages use the same cards.
+Switch between **Whiteboard** and **Notes** below Clue Map in the left sidebar, or with Command-1 / Command-2. The collapsed sidebar keeps both mode icons. Both pages use the same cards.
 
 - Create and switch between separate boards.
 - Cards display only populated title, content and details sections. Content and details support ordered text, links, images and videos.
-- Adding media creates a compact card without a title or details. Single-click to edit; clicking outside saves and closes. Only Cancel discards changes. Pending imports finish before saving a closing editor.
+- Adding media creates a compact card without a title or details. Single-click to edit in a split panel: structured editing on the left, a live card preview on the right. Clicking outside saves and closes. Only Cancel discards changes, including a staged Folder choice. Pending imports finish before saving a closing editor.
 - Images do not open on click and have no filename/caption row. Links show their display name only. Video plays inline with native controls; local MP4/MOV and other native-supported codecs are accepted, without autoplay.
 - Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and Undo reverses one resize gesture. Single media scales to fit; long content scrolls within a manually sized card.
 - Drag headers, or the top edge of an untitled card, to arrange clues. Pan and zoom in an unbounded canvas.
@@ -19,7 +19,9 @@ Switch between **Whiteboard** and **Notes** in the toolbar or with Command-1 / C
 
 ## Notes
 
-Notes shows the current Board as a searchable list, with **All Notes** available in the left sidebar. Select a note to read and edit its full text, links, images and videos in the right pane. Text grows naturally with the page; a card's canvas dimensions do not constrain reading. Changes save automatically. Details has its own collapsed section in Notes. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched.
+Notes shows the current Folder as a searchable list, with **All Notes** available in the left sidebar. Each whiteboard is also a Folder; there is one shared collection of cards. Select a note to edit its full text, links, images and videos on the left of the editor, with a live card preview on the right. Text grows naturally with the page; a card's canvas dimensions do not constrain editing. Changes save automatically. Preview Details expansion is independent of the whiteboard. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched.
+
+Choose **Folder** at the top of either editor to move a card to another whiteboard. Notes applies the move through autosave; the whiteboard panel applies it on Done or outside dismissal. The app follows the same card to its destination, retaining content, media, size and position. Moving a card detaches its connections on the source whiteboard. Undo returns the card and restores those connections; Redo moves it again. Pending imports follow the card. A destination with a conflicting card identity is unavailable. Folders are the existing whiteboards, with no separate copies or hierarchy.
 
 **New Note** creates a card in the current Board. In All Notes, it follows the selected note's Board, or the current Board if none is selected. **Show in Whiteboard** selects the owning Board and focuses the same card. Ordinary mode switching preserves the whiteboard camera. Deleting a note removes its card and connections; Undo restores them. Pending media imports keep their original destination through navigation and quit.
 

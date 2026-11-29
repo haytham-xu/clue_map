@@ -19,16 +19,21 @@ struct CardEditor: View {
     private let currentCard: ClueCard
     private let synchronizationRevision: Int
     private let endEditing: (() -> Void)?
+    private let folders: [ClueBoard]
+    private let initialLocation: NoteID?
     private var isNotes: Bool { presentation == .notes }
+    private var ownsSession: Bool { initialLocation == nil || session.location == initialLocation }
 
     init(card: ClueCard, assets: AssetRepository, save: @escaping (ClueCard) -> Void,
          reportError: @escaping (String) -> Void = { _ in }, close: (() -> Void)? = nil, height: CGFloat = 730,
          linkPreviews: LinkPreviewStore? = nil, presentation: CardEditorPresentation = .panel,
          checkpoint: ((ClueCard) -> Void)? = nil, namespace: String? = nil,
-         synchronizationRevision: Int = 0, endEditing: (() -> Void)? = nil) {
+         synchronizationRevision: Int = 0, endEditing: (() -> Void)? = nil,
+         folders: [ClueBoard] = [], location: NoteID? = nil,
+         folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil) {
         _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card,
             namespace: namespace ?? assets.directoryURL.absoluteString,
-            reportError: reportError, checkpoint: checkpoint, save: save))
+            reportError: reportError, checkpoint: checkpoint, location: location, folderSave: folderSave, save: save))
         self.assets = assets
         self.linkPreviews = linkPreviews
         closeAction = close
@@ -37,6 +42,8 @@ struct CardEditor: View {
         currentCard = card
         self.synchronizationRevision = synchronizationRevision
         self.endEditing = endEditing
+        self.folders = folders
+        initialLocation = location
     }
 
     var body: some View {
@@ -46,22 +53,18 @@ struct CardEditor: View {
                     .background(Color(nsColor: .textBackgroundColor))
                     .accessibilityIdentifier("clue-map-note-editor")
             } else {
-                editorBody.frame(width: 640, height: editorHeight)
+                editorBody.frame(maxWidth: .infinity).frame(height: editorHeight)
                     .background(Color(nsColor: .windowBackgroundColor))
             }
         }
         .onChange(of: session.draft) { _, _ in
-            guard isNotes else { return }
-            checkpointTask?.cancel()
-            let draftSession = session
-            checkpointTask = Task { @MainActor in
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-                guard !Task.isCancelled else { return }
-                draftSession.checkpoint()
-            }
+            scheduleCheckpoint()
+        }
+        .onChange(of: session.destinationBoardID) { _, _ in
+            scheduleCheckpoint()
         }
         .onChange(of: synchronizationRevision) { _, _ in
-            guard isNotes else { return }
+            guard isNotes, ownsSession else { return }
             checkpointTask?.cancel()
             session.reloadFromExternal(currentCard)
         }
@@ -73,7 +76,13 @@ struct CardEditor: View {
         }
         .onDisappear {
             checkpointTask?.cancel()
-            if isNotes { session.checkpoint() }
+            guard ownsSession else { return }
+            if isNotes {
+                session.checkpoint()
+                // A checkpoint can synchronously move the draft to another
+                // Folder. Its new editor must keep that session alive.
+                guard ownsSession else { return }
+            }
             session.requestSave()
             if isNotes { endEditing?() }
         }
@@ -81,6 +90,23 @@ struct CardEditor: View {
 
     private var editorBody: some View {
         VStack(spacing: 0) {
+            HSplitView {
+                editingColumn.frame(minWidth: isNotes ? 180 : 300, idealWidth: isNotes ? 330 : 590,
+                                    maxWidth: .infinity, maxHeight: .infinity)
+                CardEditorPreview(card: session.draft, assets: assets, linkPreviews: linkPreviews)
+                    .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .accessibilityIdentifier("clue-map-editor-split")
+            editorFooter
+        }
+    }
+
+    private var editingColumn: some View {
+        VStack(spacing: 0) {
+            if !folders.isEmpty, session.location != nil {
+                folderPicker
+                Divider()
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     if isNotes {
@@ -106,9 +132,14 @@ struct CardEditor: View {
                     } else {
                         contentSection(title: "Details", subtitle: "Shown when added; collapsed by default", items: $session.draft.details, isDetails: true)
                     }
-                }.padding(isNotes ? 26 : 24).frame(maxWidth: isNotes ? 860 : .infinity, alignment: .leading)
+                }.padding(isNotes ? 12 : 20).frame(maxWidth: isNotes ? 860 : .infinity, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .top)
             }
+        }
+        .accessibilityIdentifier("clue-map-editor-form")
+    }
+
+    @ViewBuilder private var editorFooter: some View {
             if !isNotes || session.importsInFlight > 0 || session.error != nil {
                 Divider()
                 HStack {
@@ -128,6 +159,31 @@ struct CardEditor: View {
                     }
                 }.padding(isNotes ? 12 : 18)
             }
+    }
+
+    private var folderPicker: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Folder", systemImage: "folder").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Picker("Folder", selection: $session.destinationBoardID) {
+                ForEach(folders) { board in
+                    Text(board.name).tag(Optional(board.id))
+                        .disabled(board.id != session.location?.boardID && board.cards.contains { $0.id == session.draft.id })
+                }
+            }.pickerStyle(.menu).labelsHidden().controlSize(.regular)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("clue-map-editor-folder")
+        }.padding(.horizontal, isNotes ? 12 : 20).padding(.vertical, 12)
+    }
+
+    private func scheduleCheckpoint() {
+        guard isNotes, ownsSession else { return }
+        checkpointTask?.cancel()
+        let draftSession = session
+        let owner = initialLocation
+        checkpointTask = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard !Task.isCancelled, owner == nil || draftSession.location == owner else { return }
+            draftSession.checkpoint()
         }
     }
 
@@ -166,7 +222,7 @@ struct CardEditor: View {
 
     private func insertionBar(items: Binding<[ContentBlock]>, isDetails: Bool,
                               anchor: ContentInsertionAnchor, atStart: Bool) -> some View {
-        BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0, compact: isNotes,
+        BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0, compact: true,
             insertText: { insert(kind: .text, at: anchor, into: items) },
             insertLink: { insert(kind: .link, at: anchor, into: items) },
             insertImage: { chooseMedia(video: false, isDetails: isDetails, at: anchor) },
@@ -298,15 +354,18 @@ private struct EditorBlockRow: View {
             TextField("https://…", text: $block.url).textFieldStyle(.roundedBorder)
                 .focused(focusedBlockID, equals: block.id)
                 .accessibilityIdentifier("clue-map-link-url-\(block.id.uuidString)")
-            HStack(spacing: 10) {
-                Picker("Link display", selection: $block.linkDisplayMode) {
-                    Text("Link").tag(LinkDisplayMode.link)
-                    Text("Preview").tag(LinkDisplayMode.preview)
-                }.pickerStyle(.segmented).labelsHidden()
-                    .accessibilityLabel("Link display mode")
-                    .accessibilityIdentifier("clue-map-link-mode-\(block.id.uuidString)")
-                if block.linkDisplayMode == .preview, let linkPreviews {
-                    LinkPreviewRefreshButton(block: block, linkPreviews: linkPreviews)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    linkModePicker
+                    if block.linkDisplayMode == .preview, let linkPreviews {
+                        LinkPreviewRefreshButton(block: block, linkPreviews: linkPreviews)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    linkModePicker
+                    if block.linkDisplayMode == .preview, let linkPreviews {
+                        LinkPreviewRefreshButton(block: block, linkPreviews: linkPreviews)
+                    }
                 }
             }
             if block.linkDisplayMode == .preview, let linkPreviews {
@@ -321,6 +380,15 @@ private struct EditorBlockRow: View {
         case .video:
             if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: isNotes ? 240 : 180) }
         }
+    }
+
+    private var linkModePicker: some View {
+        Picker("Link display", selection: $block.linkDisplayMode) {
+            Text("Link").tag(LinkDisplayMode.link)
+            Text("Preview").tag(LinkDisplayMode.preview)
+        }.pickerStyle(.segmented).labelsHidden()
+            .accessibilityLabel("Link display mode")
+            .accessibilityIdentifier("clue-map-link-mode-\(block.id.uuidString)")
     }
 }
 
@@ -378,6 +446,14 @@ private struct BlockInsertionBar: View {
                     VStack(alignment: .leading, spacing: 7) {
                         HStack(spacing: 7) { textButton; linkButton; imageButton; Spacer(minLength: 0) }
                         HStack(spacing: 7) { videoButton; pasteButton; Spacer(minLength: 0) }
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        HStack(spacing: 7) { textButton; linkButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { imageButton; videoButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { pasteButton; Spacer(minLength: 0) }
+                    }
+                    VStack(alignment: .leading, spacing: 7) {
+                        textButton; linkButton; imageButton; videoButton; pasteButton
                     }
                 }
             } else { singleRow }
