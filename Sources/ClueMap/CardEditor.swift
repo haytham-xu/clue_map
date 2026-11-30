@@ -136,7 +136,7 @@ struct CardEditor: View {
                         .accessibilityIdentifier("clue-map-editor-is-note")
                     if isNotes {
                         TextField("Title", text: $session.draft.header, axis: .vertical)
-                            .textFieldStyle(.plain).font(.system(size: 26, weight: .semibold))
+                            .textFieldStyle(.plain).font(TextStyleResolver.swiftUIFont(session.draft.headerTextStyle, size: 26, weight: .semibold))
                             .accessibilityIdentifier("clue-map-note-title")
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
@@ -144,6 +144,7 @@ struct CardEditor: View {
                             TextField("Title (optional)", text: $session.draft.header,
                                       prompt: Text(titlePrompt).foregroundStyle(.secondary))
                                 .textFieldStyle(.roundedBorder).focused($titleFocused)
+                                .font(.system(size: 13))
                                 .onChange(of: titleFocused) { _, focused in
                                     if focused { headerHintDismissed = true }
                                 }
@@ -151,6 +152,12 @@ struct CardEditor: View {
                             Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
+                    DisclosureGroup("Title font") {
+                        TextStyleControls(title: "Font", style: $session.draft.headerTextStyle,
+                            defaultSize: isNotes ? 26 : 14, defaultWeight: .semibold,
+                            identifierPrefix: "clue-map-header-font-" + session.draft.id.uuidString)
+                            .padding(.top, 8)
+                    }.font(.system(size: 12)).accessibilityIdentifier("clue-map-header-font-disclosure")
                     contentSection(title: "Content", subtitle: "Visible on the board when it contains blocks", items: $session.draft.content, isDetails: false)
                     if isNotes {
                         Divider()
@@ -183,17 +190,24 @@ struct CardEditor: View {
                 .font(.system(size: isNotes ? 12 : 14, weight: .semibold))
                 .foregroundStyle(isNotes ? Color.secondary : Color.primary)
             if isNotes {
-                GrowingNoteTextEditor(text: $session.draft.references, identifier: "clue-map-note-references-" + session.draft.id.uuidString)
+                GrowingNoteTextEditor(text: $session.draft.references, identifier: "clue-map-note-references-" + session.draft.id.uuidString,
+                    textStyle: session.draft.referencesTextStyle)
                     .frame(minHeight: 90).fixedSize(horizontal: false, vertical: true)
                     .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
             } else {
-                TextEditor(text: $session.draft.references).font(.system(size: 13)).scrollContentBackground(.hidden)
+                TextEditor(text: $session.draft.references).font(TextStyleResolver.swiftUIFont(session.draft.referencesTextStyle, size: 13)).scrollContentBackground(.hidden)
                     .frame(minHeight: 100, maxHeight: 150).padding(6)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
                     .accessibilityIdentifier("clue-map-editor-references")
             }
+            DisclosureGroup("References font") {
+                TextStyleControls(title: "Font", style: $session.draft.referencesTextStyle,
+                    defaultSize: isNotes ? 15 : 13,
+                    identifierPrefix: "clue-map-references-font-" + session.draft.id.uuidString)
+                    .padding(.top, 8)
+            }.font(.system(size: 12)).accessibilityIdentifier("clue-map-references-font-disclosure")
         }.accessibilityIdentifier("clue-map-editor-references-section")
     }
 
@@ -383,6 +397,16 @@ private struct EditorBlockRow: View {
                 .opacity(quietText && !hovering && focusedBlockID.wrappedValue != block.id ? 0 : 1)
                 .allowsHitTesting(!quietText || hovering || focusedBlockID.wrappedValue == block.id)
             editor
+            if block.kind == .text || block.kind == .markdown || block.kind == .link {
+                DisclosureGroup("Font") {
+                    TextStyleControls(title: "Typography", style: $block.textStyle,
+                        defaultSize: isNotes ? 15 : (block.kind == .link ? 12 : 13),
+                        defaultWeight: block.kind == .link ? .medium : .regular,
+                        identifierPrefix: "clue-map-block-font-" + block.id.uuidString)
+                        .padding(.top, 8)
+                }.font(.system(size: 11)).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("clue-map-block-font-disclosure-" + block.id.uuidString)
+            }
         }.padding(quietText ? 5 : 12)
             .background(Color.primary.opacity(quietText ? 0 : 0.025), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(quietText ? 0 : 0.075), lineWidth: 0.7))
@@ -402,10 +426,11 @@ private struct EditorBlockRow: View {
             if isNotes {
                 GrowingNoteTextEditor(text: $block.text, identifier: (block.kind == .markdown ? "clue-map-note-markdown-" : "clue-map-note-text-") + block.id.uuidString,
                     requestsFocus: focusedBlockID.wrappedValue == block.id,
-                    didFocus: { focusedBlockID.wrappedValue = block.id })
+                    didFocus: { focusedBlockID.wrappedValue = block.id }, textStyle: block.textStyle)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                TextEditor(text: $block.text).font(block.kind == .markdown ? .system(size: 13, design: .monospaced) : .system(size: 13)).scrollContentBackground(.hidden)
+                TextEditor(text: $block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13,
+                    monospaced: block.kind == .markdown)).scrollContentBackground(.hidden)
                     .focused(focusedBlockID, equals: block.id)
                     .accessibilityIdentifier((block.kind == .markdown ? "clue-map-editor-markdown-" : "clue-map-editor-text-") + block.id.uuidString)
                     .frame(minHeight: 75, maxHeight: 120)
@@ -413,6 +438,7 @@ private struct EditorBlockRow: View {
             }
         case .link:
             TextField("Display name (optional)", text: $block.text).textFieldStyle(.roundedBorder)
+                .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13))
                 .accessibilityIdentifier("clue-map-link-name-\(block.id.uuidString)")
             TextField("https://…", text: $block.url).textFieldStyle(.roundedBorder)
                 .focused(focusedBlockID, equals: block.id)

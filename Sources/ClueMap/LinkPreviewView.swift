@@ -83,19 +83,19 @@ struct LinkPreviewView: View {
         return ZStack(alignment: .topLeading) {
             HStack(alignment: .top, spacing: 12 * scale) {
                 VStack(alignment: .leading, spacing: 6 * scale) {
-                    Text(title).font(.system(size: 13 * scale, weight: .semibold))
+                    Text(title).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, weight: .semibold, scale: scale))
                         .foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("clue-map-link-preview-title-\(block.id.uuidString)")
                     if let summary = nonempty(snapshot.metadata.summary) {
-                        Text(summary).font(.system(size: 11 * scale)).foregroundStyle(.secondary)
+                        Text(summary).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 11, scale: scale, sizeMultiplier: 11 / 13)).foregroundStyle(.secondary)
                             .lineLimit(3).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("clue-map-link-preview-summary-\(block.id.uuidString)")
                     }
                     HStack(spacing: 5 * scale) {
                         Image(systemName: "globe").font(.system(size: 9 * scale))
                         if let source {
-                            Text(source).font(.system(size: 10 * scale)).lineLimit(1)
+                            Text(source).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 10, scale: scale, sizeMultiplier: 10 / 13)).lineLimit(1)
                                 .accessibilityIdentifier("clue-map-link-preview-source-\(block.id.uuidString)")
                         }
                         Spacer(minLength: 3 * scale)
@@ -143,7 +143,7 @@ struct PlainLinkBlockView: View {
             HStack(alignment: .top, spacing: 8 * scale) {
                 Image(systemName: "link").font(.system(size: 11 * scale)).padding(.top, 2 * scale)
                 Text(block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
-                    .font(.system(size: 12 * scale, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 12, weight: .medium, scale: scale)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right").font(.system(size: 9 * scale)).foregroundStyle(.tertiary)
             }.foregroundStyle(Color.accentColor)

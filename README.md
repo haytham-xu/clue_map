@@ -61,6 +61,12 @@ Old connections without saved anchors become Free. There is no binding queue or 
 
 Lines can cross. Normal non-overlapping layouts avoid card shell interiors. Details never alter route geometry and may cover a line. Overlapping shells can make routing impossible; the app preserves positions and keeps content above lines.
 
+## Colors and fonts
+
+Connection colors and Frame fill/border colors offer twelve common swatches. **Advanced color** expands the native color picker for a custom choice. Changes appear immediately on the canvas. Existing custom colors are preserved.
+
+Card titles, individual Text/Markdown/Link blocks, Board/Card References, Frame names and center text, and standalone Text have independent font family, size and weight settings. Card editor font controls expand beside their section; Frame and References settings are in the right inspector. Choose an installed Mac font or System, enter a precise size or use the stepper, and Reset to restore that section's defaults. Canvas and Notes previews use the same formatting. Markdown keeps its heading hierarchy and code formatting; enlarged Card text grows naturally without internal Content scrolling.
+
 ## Shortcuts
 
 | Shortcut | Action |
@@ -96,4 +102,4 @@ Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CL
 
 ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
 
-Schema 12 reads versions 1–11 and adds Frame name position/placement while preserving Note opt-in, Markdown, shape fills/text, layer order and flat groups alongside References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+Schema 13 reads versions 1–12 and adds optional section-specific font settings. Existing documents retain their original default fonts and Frame name position/placement, Note opt-in, Markdown, shape fills/text, layer order, groups, References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.

@@ -9,6 +9,10 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-typography") {
+            await runTypographyChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-templates") {
             await runTemplateChecks(store: store, reportURL: reportURL)
             return
@@ -282,6 +286,109 @@ enum AppSmokeTest {
     }
 
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
+
+    private static func runTypographyChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.contentView != nil }, "No typography window")
+            let root = try require(window.contentView, "No typography root")
+            window.setContentSize(NSSize(width: 1360, height: 980)); window.makeKeyAndOrderFront(nil)
+            store.createBoard(name: "Fonts and colors"); await settle()
+            let viewport = try require(findCanvas(in: root), "No typography canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint())
+            let shape = try require(store.createFrame(shape: .rectangle), "No font Frame")
+            store.updateFrame(shape) { $0.title = "Typography preview"; $0.text = "Readable center text"; $0.fillColor = .accent }
+            await settle()
+            let before = try require(viewport.canvas.frameTitleBounds(for: shape), "No default title bounds")
+            func setSize(_ prefix: String, value: Double) throws {
+                let field = try require(nativeViews(NSTextField.self, in: root).first { $0.identifier?.rawValue == prefix + "-size" }, "No font size field")
+                field.stringValue = String(value)
+                field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            }
+            func setWeight(_ prefix: String, weight: TextFontWeight) throws {
+                let picker = try require(nativeViews(NSPopUpButton.self, in: root).first { $0.identifier?.rawValue == prefix + "-weight" }, "No font weight picker")
+                picker.selectItem(at: TextFontWeight.allCases.firstIndex(of: weight) ?? 0)
+                picker.sendAction(picker.action, to: picker.target)
+            }
+            let family = TextStyleResolver.families.first { $0.caseInsensitiveCompare("Helvetica") == .orderedSame } ?? TextStyleResolver.families.first
+            let fontFamily = try require(nativeViews(NSComboBox.self, in: root).first { $0.identifier?.rawValue == "clue-map-frame-name-font-family" }, "No native font family choice")
+            if let family, let index = (["System"] + TextStyleResolver.families).firstIndex(of: family) {
+                fontFamily.selectItem(at: index)
+                fontFamily.delegate?.comboBoxSelectionDidChange?(Notification(name: NSComboBox.selectionDidChangeNotification, object: fontFamily))
+            }
+            try setSize("clue-map-frame-name-font", value: 36)
+            try setWeight("clue-map-frame-name-font", weight: .bold)
+            try setSize("clue-map-frame-text-font", value: 28)
+            try setWeight("clue-map-frame-text-font", weight: .medium)
+            await settle()
+            let styled = try require(store.currentFrame, "No styled Frame")
+            let after = try require(viewport.canvas.frameTitleBounds(for: shape), "No styled title bounds")
+            checks["typography_frame_controls_update_family_size_weight_live"] = styled.titleTextStyle?.size == 36 && styled.titleTextStyle?.weight == .bold && styled.titleTextStyle?.family == family
+                && styled.textStyle?.size == 28 && styled.textStyle?.weight == .medium && after.height > before.height && after.width > before.width
+            checks["typography_fonts_keep_frame_geometry_and_ports"] = styled.width == ClueFrame.defaultWidth && styled.height == ClueFrame.defaultHeight
+                && viewport.canvas.portPoint(for: shape, port: .right)?.x == styled.position.x + styled.width
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-fonts.png"), window: window)
+            let fillPreset = try require(findButton(in: root, identifier: "clue-map-frame-fill-color-blue"), "No common fill color")
+            fillPreset.performClick(nil); await settle()
+            checks["typography_frame_common_colors_update_live"] = ColorPreset.common.first { $0.id == "blue" }?.matches(store.currentFrame?.fillColor?.nativeColor ?? .clear) == true
+            checks["typography_advanced_color_hidden_by_default"] = !containsColorWell(in: root)
+            try require(findButton(in: root, identifier: "clue-map-frame-fill-color-advanced"), "No advanced color option").performClick(nil); await settle()
+            checks["typography_advanced_color_picker_available"] = containsColorWell(in: root)
+            fillPreset.scrollToVisible(fillPreset.bounds.insetBy(dx: 0, dy: -60)); await settle()
+            checks["typography_common_colors_are_visible_after_scrolling"] = fillPreset.visibleRect.height > 10
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-color-palette.png"), window: window)
+            store.closeFrameInspector()
+            let textID = try require(store.createFrame(at: MapPoint(x: -250, y: 160), shape: .text), "No formatted standalone Text")
+            store.updateFrame(textID) { $0.text = "Inline font editing"; $0.textStyle = TextStyle(family: family, size: 24, weight: .bold) }
+            await settle()
+            viewport.canvas.beginEditingTextFrame(textID)
+            let text = try require(viewport.canvas.textFrameEditor?.textView, "No formatted inline editor")
+            checks["typography_inline_text_uses_saved_font"] = abs((text.font?.pointSize ?? 0) - 24) < 0.01 && text.isEditable
+            let identity = text
+            text.insertText("Text remains editable", replacementRange: NSRange(location: NSNotFound, length: 0))
+            viewport.setZoom(1.5); await settle()
+            checks["typography_zoom_preserves_inline_field_and_text"] = viewport.canvas.textFrameEditor?.textView === identity && text.string == "Text remains editable"
+                && abs((text.font?.pointSize ?? 0) - 36) < 0.01
+            viewport.canvas.finishEditingTextFrame(save: true); viewport.setZoom(1)
+            let block = ContentBlock(kind: .text, text: String(repeating: "Formatted evidence stays complete. ", count: 14), textStyle: TextStyle(family: family, size: 22, weight: .medium))
+            let cardID = try require(store.createCard(blocks: [block], header: "A styled title"), "No styled Card")
+            var card = try require(store.currentBoard?.cards.first { $0.id == cardID }, "No styled Card data")
+            card.headerTextStyle = TextStyle(family: family, size: 28, weight: .bold)
+            card.details = [ContentBlock(kind: .markdown, text: "## Supporting details\nStyled Markdown", textStyle: TextStyle(size: 20, weight: .regular))]
+            card.references = "Source notes"; card.referencesTextStyle = TextStyle(size: 18, weight: .medium); card.isNote = true
+            store.saveCard(card); await settle()
+            checks["typography_card_header_and_full_content_grow_naturally"] = ClueCardGeometry.headerHeight(card) > MapTheme.cardHeaderHeight
+                && (viewport.canvas.cardBounds[cardID]?.height ?? 0) > 200
+            store.editCard(cardID); await settle()
+            let panel = try require(cardEditorWindow(excluding: window), "No styled Card editor")
+            let form = try require(panel.contentView, "No styled Card form")
+            checks["typography_card_editor_has_title_font_controls"] = pressAccessibleButton(in: form, label: "Title font")
+            await settle()
+            let titleSize = try require(nativeViews(NSTextField.self, in: form).first { $0.identifier?.rawValue == "clue-map-header-font-" + cardID.uuidString + "-size" }, "No Card title size")
+            checks["typography_card_editor_displays_saved_style"] = titleSize.doubleValue == 28
+            titleSize.stringValue = "32"; titleSize.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: titleSize))
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-card-font-editor.png"), window: panel)
+            findButton(in: form, identifier: "clue-map-editor-done")?.performClick(nil); await settle()
+            checks["typography_card_editor_saves_formatting_without_losing_blocks"] = store.currentBoard?.cards.first { $0.id == cardID }?.headerTextStyle?.size == 32
+                && store.currentBoard?.cards.first { $0.id == cardID }?.content == [block]
+            store.setMode(.notes); store.selectNote(NoteID(boardID: try require(store.currentBoard?.id, "No owning Board"), cardID: cardID)); await settle()
+            try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-font-preview.png"), window: window)
+            checks["typography_notes_share_card_formatting"] = store.selectedNoteCard?.headerTextStyle?.size == 32 && store.selectedNoteCard?.content.first?.textStyle?.size == 22
+            await store.flush()
+            let reopened = try require(try await store.repository.load(), "No typography persistence")
+            checks["typography_saved_styles_survive_reopening"] = reopened.schemaVersion == WorkspaceDocument.currentSchemaVersion
+                && reopened.boards.flatMap(\.frames).first { $0.id == shape }?.titleTextStyle?.size == 36
+                && reopened.boards.flatMap(\.cards).first { $0.id == cardID }?.referencesTextStyle?.size == 18
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
+        try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
 
     private static func runTemplateChecks(store: AppStore, reportURL: URL) async {
         var checks: [String: Bool] = [:]
@@ -1206,7 +1313,11 @@ enum AppSmokeTest {
             checks["connection_inspector_opens_without_sheet"] = store.isConnectionInspectorVisible && store.selectedConnectionID == edge.id && window.attachedSheet == nil
             checks["inspector_reserves_canvas_space"] = canvasView.bounds.width < wideWidth - 300
             if let root = window.contentView {
-                checks["native_connection_color_picker"] = containsColorWell(in: root)
+                let commonColors = ColorPreset.common.compactMap { findButton(in: root, identifier: "clue-map-connection-color-" + $0.id) }
+                checks["native_connection_has_default_common_color_palette"] = commonColors.count == ColorPreset.common.count && !containsColorWell(in: root)
+                try require(findButton(in: root, identifier: "clue-map-connection-color-advanced"), "No advanced connection color option").performClick(nil)
+                await settle()
+                checks["native_connection_advanced_color_picker"] = containsColorWell(in: root)
                 try screenshot(to: reportURL.appendingPathComponent("clue-map-inspector-initial.png"))
                 let sliders = nativeViews(NSSlider.self, in: root)
                 let controlInfo = sliders.map { ["min": $0.minValue, "max": $0.maxValue, "value": $0.doubleValue] }

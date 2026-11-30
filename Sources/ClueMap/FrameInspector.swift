@@ -27,14 +27,17 @@ struct FrameInspector: View {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(frame.shape == .text ? "Text" : "Center text").font(.system(size: 12, weight: .medium))
                             TextEditor(text: binding(\.text, fallback: frame.text))
-                                .font(.system(size: 13)).frame(minHeight: 80, maxHeight: 140)
+                                .font(TextStyleResolver.swiftUIFont(frame.textStyle, size: 13)).frame(minHeight: 80, maxHeight: 140)
                                 .padding(6).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                                 .accessibilityIdentifier("clue-map-frame-text")
+                            TextStyleControls(title: "Text font", style: binding(\.textStyle, fallback: frame.textStyle),
+                                defaultSize: 16, identifierPrefix: "clue-map-frame-text-font").id(frame.id)
                         }
                         if frame.shape != .text {
                         Toggle("Fill", isOn: filled).accessibilityIdentifier("clue-map-frame-fill")
                         if frame.fillColor != nil {
-                            ColorPicker("Fill color", selection: fillColor, supportsOpacity: false).font(.system(size: 12))
+                            ColorPresetPicker(title: "Fill color", selection: fillColor,
+                                identifierPrefix: "clue-map-frame-fill-color").id(frame.id)
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("Fill opacity").font(.system(size: 12, weight: .medium))
                                 Slider(value: binding(\.fillOpacity, fallback: frame.fillOpacity), in: 0...1, onEditingChanged: store.setFrameEditingGesture)
@@ -58,7 +61,8 @@ struct FrameInspector: View {
                                 }.buttonStyle(.plain).help(pattern.displayName).accessibilityLabel("Frame pattern " + pattern.displayName)
                             }
                         }
-                        ColorPicker("Border color", selection: color, supportsOpacity: false).font(.system(size: 12))
+                        ColorPresetPicker(title: "Border color", selection: color,
+                            identifierPrefix: "clue-map-frame-border-color").id(frame.id)
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Opacity").font(.system(size: 12, weight: .medium))
                             Slider(value: binding(\.appearance.opacity, fallback: frame.appearance.opacity), in: 0...1, onEditingChanged: store.setFrameEditingGesture).accessibilityLabel("Frame opacity")
@@ -85,6 +89,8 @@ struct FrameInspector: View {
             Text("Name").font(.system(size: 12, weight: .medium))
             NativeNameField(text: binding(\.title, fallback: frame.title), identifier: "clue-map-frame-title",
                             placeholder: "Frame name (optional)").frame(height: 24)
+            TextStyleControls(title: "Name font", style: binding(\.titleTextStyle, fallback: frame.titleTextStyle),
+                defaultSize: 12, defaultWeight: .medium, identifierPrefix: "clue-map-frame-name-font").id(frame.id)
             Text("Name position").font(.system(size: 12, weight: .medium))
             Grid(horizontalSpacing: 6, verticalSpacing: 6) {
                 GridRow {
@@ -146,7 +152,7 @@ struct FrameInspector: View {
             let value = store.currentFrame?.appearance.color ?? .accent
             return Color(red: value.red, green: value.green, blue: value.blue)
         }, set: { value in
-            guard let id = store.selectedFrameID, let rgb = NSColor(value).usingColorSpace(.deviceRGB) else { return }
+            guard let id = store.selectedFrameID, let rgb = NSColor(value).usingColorSpace(.sRGB) else { return }
             store.updateFrame(id, coalescing: true) { $0.appearance.color = ConnectionColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent) }
         })
     }
@@ -161,7 +167,7 @@ struct FrameInspector: View {
             let value = store.currentFrame?.fillColor ?? .accent
             return Color(red: value.red, green: value.green, blue: value.blue)
         }, set: { value in
-            guard let id = store.selectedFrameID, let rgb = NSColor(value).usingColorSpace(.deviceRGB) else { return }
+            guard let id = store.selectedFrameID, let rgb = NSColor(value).usingColorSpace(.sRGB) else { return }
             store.updateFrame(id, coalescing: true) { $0.fillColor = ConnectionColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent) }
         })
     }

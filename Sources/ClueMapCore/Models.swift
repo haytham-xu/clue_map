@@ -36,6 +36,61 @@ public enum LinkDisplayMode: String, Codable, CaseIterable, Sendable {
     case link, preview
 }
 
+public enum TextFontWeight: String, Codable, CaseIterable, Sendable {
+    case ultraLight, thin, light, regular, medium, semibold, bold, heavy, black
+
+    public var displayName: String {
+        switch self {
+        case .ultraLight: "Ultra Light"
+        case .thin: "Thin"
+        case .light: "Light"
+        case .regular: "Regular"
+        case .medium: "Medium"
+        case .semibold: "Semibold"
+        case .bold: "Bold"
+        case .heavy: "Heavy"
+        case .black: "Black"
+        }
+    }
+}
+
+/// An absent attribute inherits the text role's existing presentation defaults.
+public struct TextStyle: Codable, Equatable, Sendable {
+    public static let sizeRange: ClosedRange<Double> = 6...144
+    public var family: String?
+    public var size: Double?
+    public var weight: TextFontWeight?
+
+    public init(family: String? = nil, size: Double? = nil, weight: TextFontWeight? = nil) {
+        self.family = family; self.size = size; self.weight = weight
+    }
+
+    public var isValid: Bool {
+        (family.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true)
+            && (size.map { $0.isFinite && (1...512).contains($0) } ?? true)
+    }
+
+    private enum CodingKeys: String, CodingKey { case family, size, weight }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        family = try values.decodeIfPresent(String.self, forKey: .family)
+        size = try values.decodeIfPresent(Double.self, forKey: .size)
+        weight = try values.decodeIfPresent(TextFontWeight.self, forKey: .weight)
+        guard isValid else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid text style"))
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        guard isValid else {
+            throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "Invalid text style"))
+        }
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encodeIfPresent(family, forKey: .family)
+        try values.encodeIfPresent(size, forKey: .size)
+        try values.encodeIfPresent(weight, forKey: .weight)
+    }
+}
+
 public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var kind: ContentKind
@@ -43,10 +98,12 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
     public var url: String
     public var assetID: String?
     public var linkDisplayMode: LinkDisplayMode
+    public var textStyle: TextStyle?
 
     public init(
         id: UUID = UUID(), kind: ContentKind, text: String = "",
-        url: String = "", assetID: String? = nil, linkDisplayMode: LinkDisplayMode = .link
+        url: String = "", assetID: String? = nil, linkDisplayMode: LinkDisplayMode = .link,
+        textStyle: TextStyle? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -54,9 +111,10 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         self.url = url
         self.assetID = assetID
         self.linkDisplayMode = linkDisplayMode
+        self.textStyle = textStyle
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode }
+    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode, textStyle }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -66,6 +124,7 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         url = try values.decode(String.self, forKey: .url)
         assetID = try values.decodeIfPresent(String.self, forKey: .assetID)
         linkDisplayMode = try values.decodeIfPresent(LinkDisplayMode.self, forKey: .linkDisplayMode) ?? .link
+        textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
     }
 }
 
@@ -89,13 +148,16 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public var isNote: Bool
     /// New Cards may grow to a readable width; explicit resizing opts out.
     public var automaticallySizesWidth: Bool
+    public var headerTextStyle: TextStyle?
+    public var referencesTextStyle: TextStyle?
 
     public init(
         id: UUID = UUID(), header: String, content: [ContentBlock] = [],
         details: [ContentBlock] = [], position: MapPoint = MapPoint(),
         isDetailsExpanded: Bool = false, width: Double = ClueCard.defaultWidth,
         height: Double? = nil, references: String = "", isNote: Bool = false,
-        automaticallySizesWidth: Bool = true
+        automaticallySizesWidth: Bool = true, headerTextStyle: TextStyle? = nil,
+        referencesTextStyle: TextStyle? = nil
     ) {
         self.id = id
         self.header = header
@@ -108,10 +170,13 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         self.references = references
         self.isNote = isNote
         self.automaticallySizesWidth = automaticallySizesWidth
+        self.headerTextStyle = headerTextStyle
+        self.referencesTextStyle = referencesTextStyle
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, header, content, details, position, isDetailsExpanded, width, height, references, isNote, automaticallySizesWidth
+        case headerTextStyle, referencesTextStyle
     }
 
     public init(from decoder: Decoder) throws {
@@ -128,6 +193,13 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
         isNote = try values.decodeIfPresent(Bool.self, forKey: .isNote) ?? false
         // Existing widths stay exactly as saved until the user opts into growth.
         automaticallySizesWidth = try values.decodeIfPresent(Bool.self, forKey: .automaticallySizesWidth) ?? false
+        headerTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .headerTextStyle)
+        referencesTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .referencesTextStyle)
+    }
+
+    public var hasValidTextStyles: Bool {
+        (headerTextStyle?.isValid ?? true) && (referencesTextStyle?.isValid ?? true)
+            && (content + details).allSatisfy { $0.textStyle?.isValid ?? true }
     }
 }
 
@@ -286,13 +358,16 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var fillOpacity: Double
     public var titlePosition: FrameTitlePosition
     public var titlePlacement: FrameTitlePlacement
+    public var titleTextStyle: TextStyle?
+    public var textStyle: TextStyle?
 
     public init(id: UUID = UUID(), title: String = "", position: MapPoint = MapPoint(),
                 width: Double = ClueFrame.defaultWidth, height: Double = ClueFrame.defaultHeight,
                 appearance: ConnectionAppearance = ClueFrame.defaultAppearance,
                 shape: FrameShape = .rectangle, text: String = "",
                 fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15,
-                titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside) {
+                titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside,
+                titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil) {
         self.id = id
         self.title = title
         self.position = position
@@ -305,10 +380,13 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         self.fillOpacity = fillOpacity
         self.titlePosition = titlePosition
         self.titlePlacement = titlePlacement
+        self.titleTextStyle = titleTextStyle
+        self.textStyle = textStyle
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity, titlePosition, titlePlacement
+        case titleTextStyle, textStyle
     }
 
     public init(from decoder: Decoder) throws {
@@ -325,12 +403,15 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         fillOpacity = try values.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.15
         titlePosition = try values.decodeIfPresent(FrameTitlePosition.self, forKey: .titlePosition) ?? .topLeft
         titlePlacement = try values.decodeIfPresent(FrameTitlePlacement.self, forKey: .titlePlacement) ?? .outside
+        titleTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .titleTextStyle)
+        textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
     }
 
     public var isValid: Bool {
         position.x.isFinite && position.y.isFinite && width.isFinite && width > 0
             && height.isFinite && height > 0 && appearance.isValid
             && (fillColor?.isValid ?? true) && fillOpacity.isFinite && (0...1).contains(fillOpacity)
+            && (titleTextStyle?.isValid ?? true) && (textStyle?.isValid ?? true)
     }
 }
 
@@ -447,6 +528,7 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
     public var connections: [Connection]
     public var viewport: CanvasViewport
     public var references: String
+    public var referencesTextStyle: TextStyle?
     public var frames: [ClueFrame]
     public var groups: [ClueGroup]
     /// Back-to-front element IDs, independent of the Cards' stored Notes order.
@@ -456,7 +538,7 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
         id: UUID = UUID(), name: String, cards: [ClueCard] = [],
         connections: [Connection] = [], viewport: CanvasViewport = CanvasViewport(),
         references: String = "", frames: [ClueFrame] = [],
-        groups: [ClueGroup] = [], layerOrder: [UUID] = []
+        groups: [ClueGroup] = [], layerOrder: [UUID] = [], referencesTextStyle: TextStyle? = nil
     ) {
         self.id = id
         self.name = name
@@ -464,12 +546,13 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
         self.connections = connections
         self.viewport = viewport
         self.references = references
+        self.referencesTextStyle = referencesTextStyle
         self.frames = frames
         self.groups = groups
         self.layerOrder = layerOrder
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, cards, connections, viewport, references, frames, groups, layerOrder }
+    private enum CodingKeys: String, CodingKey { case id, name, cards, connections, viewport, references, frames, groups, layerOrder, referencesTextStyle }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -479,6 +562,7 @@ public struct ClueBoard: Identifiable, Codable, Equatable, Sendable {
         connections = try values.decode([Connection].self, forKey: .connections)
         viewport = try values.decode(CanvasViewport.self, forKey: .viewport)
         references = try values.decodeIfPresent(String.self, forKey: .references) ?? ""
+        referencesTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .referencesTextStyle)
         frames = try values.decodeIfPresent([ClueFrame].self, forKey: .frames) ?? []
         groups = try values.decodeIfPresent([ClueGroup].self, forKey: .groups) ?? []
         layerOrder = try values.decodeIfPresent([UUID].self, forKey: .layerOrder)
@@ -512,7 +596,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 12
+    public static let currentSchemaVersion = 13
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

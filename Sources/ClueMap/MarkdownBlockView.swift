@@ -1,4 +1,6 @@
 import Foundation
+import AppKit
+import ClueMapCore
 import SwiftUI
 
 /// Markdown source remains a ContentBlock string. The native renderer groups
@@ -135,6 +137,7 @@ struct MarkdownBlockView: View {
     let source: String
     var fontSize: CGFloat = 13
     var scale: CGFloat = 1
+    var textStyle: TextStyle? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10 * scale) {
@@ -153,7 +156,7 @@ struct MarkdownBlockView: View {
                 .padding(.top, level <= 2 ? 5 * scale : 0)
         case let .list(marker, indent):
             HStack(alignment: .top, spacing: 7 * scale) {
-                Text(verbatim: marker).font(.system(size: fontSize * scale)).frame(minWidth: 15 * scale, alignment: .trailing)
+                Text(verbatim: marker).font(TextStyleResolver.swiftUIFont(textStyle, size: fontSize, scale: scale)).frame(minWidth: 15 * scale, alignment: .trailing)
                 inline(block.text)
             }.padding(.leading, CGFloat(indent) * 15 * scale)
         case .quote:
@@ -163,8 +166,12 @@ struct MarkdownBlockView: View {
             }.fixedSize(horizontal: false, vertical: true)
         case let .code(language):
             VStack(alignment: .leading, spacing: 6 * scale) {
-                if !language.isEmpty { Text(verbatim: language).font(.system(size: 10 * scale)).foregroundStyle(.secondary) }
-                Text(verbatim: block.text).font(.system(size: max(11, fontSize - 1) * scale, design: .monospaced))
+                if !language.isEmpty {
+                    Text(verbatim: language).font(TextStyleResolver.swiftUIFont(textStyle, size: 10, scale: scale,
+                        sizeMultiplier: 10 / fontSize)).foregroundStyle(.secondary)
+                }
+                Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(codeStyle, size: max(11, fontSize - 1), scale: scale,
+                    monospaced: true, sizeMultiplier: max(11, fontSize - 1) / fontSize))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.padding(10 * scale).frame(maxWidth: .infinity, alignment: .leading)
@@ -174,13 +181,18 @@ struct MarkdownBlockView: View {
         }
     }
 
-    private func inline(_ value: String, size: CGFloat? = nil, weight: Font.Weight = .regular) -> some View {
-        Text(MarkdownDocument.inline(value)).font(.system(size: (size ?? fontSize) * scale, weight: weight)).lineSpacing(4 * scale)
+    private func inline(_ value: String, size: CGFloat? = nil, weight: NSFont.Weight = .regular) -> some View {
+        Text(MarkdownDocument.inline(value)).font(TextStyleResolver.swiftUIFont(textStyle, size: size ?? fontSize, weight: weight,
+            scale: scale, sizeMultiplier: (size ?? fontSize) / fontSize)).lineSpacing(4 * scale)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func headingSize(_ level: Int) -> CGFloat {
         switch level { case 1: fontSize + 9; case 2: fontSize + 6; case 3: fontSize + 3; default: fontSize + 1 }
+    }
+
+    private var codeStyle: TextStyle? {
+        textStyle
     }
 }

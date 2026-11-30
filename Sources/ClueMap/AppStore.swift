@@ -126,13 +126,27 @@ final class AppStore: ObservableObject {
         let details: [ContentBlock]
         let references: String
         let isNote: Bool
-        init(_ card: ClueCard) { header = card.header; content = card.content; details = card.details; references = card.references; isNote = card.isNote }
-        func apply(to card: inout ClueCard) { card.header = header; card.content = content; card.details = details; card.references = references; card.isNote = isNote }
+        let headerTextStyle: TextStyle?
+        let referencesTextStyle: TextStyle?
+        init(_ card: ClueCard) {
+            header = card.header; content = card.content; details = card.details; references = card.references; isNote = card.isNote
+            headerTextStyle = card.headerTextStyle; referencesTextStyle = card.referencesTextStyle
+        }
+        func apply(to card: inout ClueCard) {
+            card.header = header; card.content = content; card.details = details; card.references = references; card.isNote = isNote
+            card.headerTextStyle = headerTextStyle; card.referencesTextStyle = referencesTextStyle
+        }
     }
     private var noteEditOrigins: [NoteID: NoteContent] = [:]
     private struct GeometryOrigin { var card: ClueCard; var fields: Set<CardGeometryField> }
     private var noteGeometryOrigins: [NoteID: GeometryOrigin] = [:]
-    private var boardReferenceOrigins: [UUID: String] = [:]
+    private struct BoardReferences: Equatable {
+        let text: String
+        let textStyle: TextStyle?
+        init(_ board: ClueBoard) { text = board.references; textStyle = board.referencesTextStyle }
+        func apply(to board: inout ClueBoard) { board.references = text; board.referencesTextStyle = textStyle }
+    }
+    private var boardReferenceOrigins: [UUID: BoardReferences] = [:]
     private enum ReferenceDestination: Equatable { case board(UUID), card(NoteID) }
     private var referenceDestination: ReferenceDestination?
     private var pendingBoardRename: (id: UUID, name: String)?
@@ -677,6 +691,7 @@ final class AppStore: ObservableObject {
     }
 
     func saveCard(_ draft: ClueCard, in originalBoardID: UUID) {
+        guard draft.hasValidTextStyles else { return }
         let reference = resolveNoteReference(NoteID(boardID: originalBoardID, cardID: draft.id))
         let boardID = reference.boardID
         guard workspace.boards.first(where: { $0.id == boardID })?.cards.contains(where: { $0.id == draft.id }) == true else { return }
@@ -740,6 +755,7 @@ final class AppStore: ObservableObject {
     }
 
     func saveNote(_ original: NoteID, draft: ClueCard, final: Bool) {
+        guard draft.hasValidTextStyles else { return }
         let reference = resolveNoteReference(original)
         guard !loadFailed, draft.id == reference.cardID, let current = card(for: reference) else {
             noteEditOrigins[reference] = nil
@@ -826,6 +842,7 @@ final class AppStore: ObservableObject {
 
     @discardableResult
     func saveEditorDraft(_ original: NoteID, draft: ClueCard, destinationBoardID: UUID, final: Bool, geometryEdits: Set<CardGeometryField> = []) -> NoteID? {
+        guard draft.hasValidTextStyles else { return nil }
         let reference = resolveNoteReference(original)
         guard !loadFailed, draft.id == reference.cardID, card(for: reference) != nil else { return nil }
         if !geometryEdits.isEmpty { saveEditorGeometry(reference, draft: draft, fields: geometryEdits) }
@@ -1499,7 +1516,7 @@ final class AppStore: ObservableObject {
         let destination = ReferenceDestination.board(boardID)
         if referenceDestination != destination { finishReferencesEditing(); referenceDestination = destination }
         if board.references != text {
-            if boardReferenceOrigins[boardID] == nil { boardReferenceOrigins[boardID] = board.references }
+            if boardReferenceOrigins[boardID] == nil { boardReferenceOrigins[boardID] = BoardReferences(board) }
             mutateBoard(id: boardID, action: "Edit references", undoable: false) { $0.references = text }
         }
         if final { finishReferencesEditing() }
@@ -1516,6 +1533,26 @@ final class AppStore: ObservableObject {
         if final { finishReferencesEditing() }
     }
 
+    func setBoardReferencesTextStyle(_ boardID: UUID, style: TextStyle?) {
+        guard !isClosing, !loadFailed, style?.isValid ?? true,
+              let board = workspace.boards.first(where: { $0.id == boardID }) else { return }
+        let destination = ReferenceDestination.board(boardID)
+        if referenceDestination != destination { finishReferencesEditing(); referenceDestination = destination }
+        guard board.referencesTextStyle != style else { return }
+        if boardReferenceOrigins[boardID] == nil { boardReferenceOrigins[boardID] = BoardReferences(board) }
+        mutateBoard(id: boardID, action: "Edit references", undoable: false) { $0.referencesTextStyle = style }
+    }
+
+    func setCardReferencesTextStyle(_ original: NoteID, style: TextStyle?) {
+        let reference = resolveNoteReference(original)
+        guard !isClosing, !loadFailed, style?.isValid ?? true, var draft = card(for: reference) else { return }
+        let destination = ReferenceDestination.card(reference)
+        if referenceDestination != destination { finishReferencesEditing(); finishNoteEditing(reference); referenceDestination = destination }
+        draft.referencesTextStyle = style
+        saveNote(reference, draft: draft, final: false)
+        CardDraftSession.synchronizeReferencesTextStyle(cardID: reference.cardID, style: style, namespace: noteNamespace(for: reference))
+    }
+
     func finishReferencesEditing() {
         let destination = referenceDestination
         referenceDestination = nil
@@ -1523,8 +1560,8 @@ final class AppStore: ObservableObject {
         case .card(let reference): finishNoteEditing(reference)
         case .board(let id):
             if let original = boardReferenceOrigins.removeValue(forKey: id),
-               var before = workspace.boards.first(where: { $0.id == id }), before.references != original {
-                before.references = original; registerUndo(before: before, action: "Edit references")
+               var before = workspace.boards.first(where: { $0.id == id }), BoardReferences(before) != original {
+                original.apply(to: &before); registerUndo(before: before, action: "Edit references")
             }
         case nil: break
         }
@@ -1594,7 +1631,8 @@ final class AppStore: ObservableObject {
         guard !isClosing, let board = currentBoard, let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
         var frame = board.frames[index]; change(&frame)
         guard frame.width.isFinite, frame.width > 0, frame.height.isFinite, frame.height > 0,
-              frame.position.x.isFinite, frame.position.y.isFinite, frame.appearance.isValid else { return }
+              frame.position.x.isFinite, frame.position.y.isFinite, frame.appearance.isValid,
+              frame.titleTextStyle?.isValid ?? true, frame.textStyle?.isValid ?? true else { return }
         if coalescing { beginFrameEdit(id) } else { endFrameEdit() }
         mutateBoard(id: board.id, action: "Edit frame", undoable: !coalescing) { $0.frames[index] = frame }
         if coalescing && !frameGestureActive {

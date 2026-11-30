@@ -1,4 +1,5 @@
 import CoreGraphics
+import AppKit
 import ClueMapCore
 
 /// Geometry shared by native drawing, hit targets and runtime verification.
@@ -13,14 +14,14 @@ enum ClueCardGeometry {
     /// Longer text uses a wider reading column before growing vertically.
     static func displayWidth(for card: ClueCard) -> CGFloat {
         guard card.automaticallySizesWidth else { return CGFloat(card.width) }
-        let count = visibleBlocks(card.content).reduce(0) { result, block in
+        let count = visibleBlocks(card.content).reduce(CGFloat.zero) { result, block in
+            let factor = CGFloat(block.textStyle?.size ?? 13) / 13
             switch block.kind {
-            case .text, .markdown: result + block.text.count
-            case .link: result + block.text.count
-            case .image, .video: result
+            case .text, .markdown, .link: return result + CGFloat(block.text.count) * factor * factor
+            case .image, .video: return result
             }
         }
-        let readingWidth = sqrt(CGFloat(count)) * automaticTextWidthFactor
+        let readingWidth = sqrt(count) * automaticTextWidthFactor
         return max(CGFloat(card.width), min(maximumAutomaticWidth, readingWidth.rounded(.up)))
     }
 
@@ -37,7 +38,7 @@ enum ClueCardGeometry {
 
     /// Header-only/manual and single-media shells do not need hosting feedback.
     /// A fractional manual height is preserved without intrinsic-size rounding.
-    static func fixedShellHeight(_ card: ClueCard) -> CGFloat? {
+    @MainActor static func fixedShellHeight(_ card: ClueCard) -> CGFloat? {
         guard !hasNaturallySizedContent(card) else { return nil }
         return card.height.map { max(minimumHeight(card), CGFloat($0)) }
             ?? (visibleBlocks(card.content).isEmpty ? minimumHeight(card) : nil)
@@ -71,8 +72,15 @@ enum ClueCardGeometry {
         return !hasHeader(card) && !content.isEmpty && content.allSatisfy { $0.kind == .image || $0.kind == .video } && !hasDetails(card)
     }
 
-    static func minimumHeight(_ card: ClueCard) -> CGFloat {
-        let header: CGFloat = hasHeader(card) ? MapTheme.cardHeaderHeight : 0
+    @MainActor static func headerHeight(_ card: ClueCard) -> CGFloat {
+        guard hasHeader(card) else { return 0 }
+        guard card.headerTextStyle != nil else { return MapTheme.cardHeaderHeight }
+        let font = TextStyleResolver.nativeFont(card.headerTextStyle, size: 14, weight: .semibold)
+        return max(MapTheme.cardHeaderHeight, ceil(font.ascender - font.descender + font.leading + 24))
+    }
+
+    @MainActor static func minimumHeight(_ card: ClueCard) -> CGFloat {
+        let header = headerHeight(card)
         let details: CGFloat = hasDetails(card) ? 34 : 0
         let body: CGFloat = visibleBlocks(card.content).isEmpty ? 0 : 40
         return max(minimumShellHeight, header + details + body)

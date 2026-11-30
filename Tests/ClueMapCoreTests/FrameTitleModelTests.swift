@@ -33,7 +33,7 @@ struct FrameTitleModelTests {
             try original.write(to: file)
             let repository = WorkspaceRepository(directoryURL: directory)
             let loaded = try #require(try await repository.load())
-            #expect(loaded.schemaVersion == 12 && loaded.boards[0] == board)
+            #expect(loaded.schemaVersion == WorkspaceDocument.currentSchemaVersion && loaded.boards[0] == board)
             #expect(loaded.boards[0].frames[0].title == "Frame")
             #expect(loaded.boards[0].frames[0].titlePosition == .topLeft && loaded.boards[0].frames[0].titlePlacement == .outside)
             #expect(try Data(contentsOf: file) == original)

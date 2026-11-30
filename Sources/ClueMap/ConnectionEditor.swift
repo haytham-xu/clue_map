@@ -83,7 +83,8 @@ struct ConnectionInspector: View {
                             }
                             Text("Option-drag for fine adjustment, or enter an exact value.").font(.caption).foregroundStyle(.secondary)
                         }
-                        ColorPicker("Color", selection: colorBinding, supportsOpacity: false).font(.callout.weight(.medium))
+                        ColorPresetPicker(title: "Color", selection: colorBinding,
+                            identifierPrefix: "clue-map-connection-color").id(connection.id)
                         VStack(alignment: .leading, spacing: 7) {
                             HStack {
                                 label("Opacity")

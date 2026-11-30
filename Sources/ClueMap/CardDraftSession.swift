@@ -112,6 +112,13 @@ final class CardDraftSession: ObservableObject {
             if session.draft.references != references { session.draft.references = references }
         }
     }
+
+    static func synchronizeReferencesTextStyle(cardID: UUID, style: TextStyle?, namespace: String) {
+        for session in Array(openSessions.values) where session.draft.id == cardID && session.namespace == namespace {
+            guard session.disposition == .editing || session.disposition == .saveRequested else { continue }
+            if session.draft.referencesTextStyle != style { session.draft.referencesTextStyle = style }
+        }
+    }
     static func synchronizeClosingGeometry(card: ClueCard, fields: Set<CardGeometryField>, namespace: String) {
         for session in Array(openSessions.values) where session.draft.id == card.id && session.namespace == namespace && session.disposition == .saveRequested {
             var updated = session.draft

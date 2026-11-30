@@ -1,4 +1,5 @@
 import AppKit
+import ClueMapCore
 
 /// A temporary native field edits an annotation without changing its stored
 /// value until it finishes. Each field owns its own text undo history.
@@ -30,6 +31,7 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
     private let finished: (Bool) -> Void
     private var closed = false
     private var scale: CGFloat = 0
+    private var textStyle: TextStyle?
     private var layingOutText = false
 
     init(text: String, identifier: String, finished: @escaping (Bool) -> Void) {
@@ -63,11 +65,12 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
     }
     required init?(coder: NSCoder) { nil }
 
-    func configure(scale: CGFloat) {
+    func configure(scale: CGFloat, textStyle: TextStyle? = nil) {
         let scale = max(0.01, scale)
-        if self.scale != scale || textView.font == nil {
+        if self.scale != scale || self.textStyle != textStyle || textView.font == nil {
             self.scale = scale
-            textView.font = .systemFont(ofSize: 16 * scale)
+            self.textStyle = textStyle
+            textView.font = TextStyleResolver.nativeFont(textStyle, size: 16, scale: scale)
             textView.textColor = .labelColor
         }
         layoutText()
@@ -93,7 +96,7 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         textView.textContainerInset = NSSize(width: inset, height: 12 * scale)
         container.containerSize = NSSize(width: max(1, contentSize.width - inset * 2), height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
-        let usedHeight = max(16 * scale, manager.usedRect(for: container).height)
+        let usedHeight = max(textView.font?.pointSize ?? 16 * scale, manager.usedRect(for: container).height)
         let verticalInset = max(12 * scale, (contentSize.height - usedHeight) / 2)
         textView.textContainerInset.height = verticalInset
         let documentHeight = max(contentSize.height, usedHeight + verticalInset * 2)

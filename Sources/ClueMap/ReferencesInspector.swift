@@ -16,8 +16,13 @@ struct ReferencesInspector: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         sectionTitle("Board", subtitle: board.name)
+                        TextStyleControls(title: "References font", style: Binding(
+                            get: { store.workspace.boards.first { $0.id == board.id }?.referencesTextStyle },
+                            set: { store.setBoardReferencesTextStyle(board.id, style: $0) }), defaultSize: 15,
+                            identifierPrefix: "clue-map-board-references-font-" + board.id.uuidString)
                         GrowingNoteTextEditor(text: Binding(get: { store.workspace.boards.first { $0.id == board.id }?.references ?? "" },
-                            set: { store.setBoardReferences(board.id, text: $0) }), identifier: "clue-map-board-references-" + board.id.uuidString)
+                            set: { store.setBoardReferences(board.id, text: $0) }), identifier: "clue-map-board-references-" + board.id.uuidString,
+                            textStyle: board.referencesTextStyle)
                             .fixedSize(horizontal: false, vertical: true).padding(8)
                             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                         Divider()
@@ -32,9 +37,13 @@ struct ReferencesInspector: View {
                                     Button { store.editCard(card.id) } label: { Image(systemName: "square.and.pencil") }
                                         .buttonStyle(.borderless).help("Edit card")
                                 }
+                                TextStyleControls(title: "References font", style: Binding(
+                                    get: { store.workspace.boards.first { $0.id == reference.boardID }?.cards.first { $0.id == reference.cardID }?.referencesTextStyle },
+                                    set: { store.setCardReferencesTextStyle(reference, style: $0) }), defaultSize: 15,
+                                    identifierPrefix: "clue-map-card-references-font-" + card.id.uuidString)
                                 GrowingNoteTextEditor(text: Binding(get: { store.workspace.boards.first { $0.id == reference.boardID }?.cards.first { $0.id == reference.cardID }?.references ?? "" },
                                     set: { store.setCardReferences(reference, text: $0) }),
-                                    identifier: "clue-map-card-references-" + card.id.uuidString)
+                                    identifier: "clue-map-card-references-" + card.id.uuidString, textStyle: card.referencesTextStyle)
                                     .fixedSize(horizontal: false, vertical: true).padding(8)
                                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                             }

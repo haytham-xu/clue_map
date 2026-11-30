@@ -1,4 +1,5 @@
 import AppKit
+import ClueMapCore
 import SwiftUI
 
 /// The note page owns scrolling; this plain text view grows with its content.
@@ -8,6 +9,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
     let identifier: String
     var requestsFocus = false
     var didFocus: (() -> Void)? = nil
+    var textStyle: TextStyle? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -21,7 +23,8 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
         view.isSelectable = true
         view.drawsBackground = false
         view.textColor = .labelColor
-        view.font = .systemFont(ofSize: 15)
+        let font = TextStyleResolver.nativeFont(textStyle, size: 15)
+        view.font = font
         view.textContainerInset = NSSize(width: 3, height: 5)
         view.textContainer?.lineFragmentPadding = 0
         view.textContainer?.widthTracksTextView = false
@@ -33,7 +36,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 4
         view.defaultParagraphStyle = paragraph
-        view.typingAttributes = [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor,
+        view.typingAttributes = [.font: font, .foregroundColor: NSColor.labelColor,
                                  .paragraphStyle: paragraph]
         view.string = text
         view.didFocus = { [weak coordinator = context.coordinator] in coordinator?.parent.didFocus?() }
@@ -49,6 +52,15 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
         view.identifier = NSUserInterfaceItemIdentifier(identifier)
         view.setAccessibilityIdentifier(identifier)
         view.setAccessibilityLabel("Note text")
+        let font = TextStyleResolver.nativeFont(textStyle, size: 15)
+        if view.font != font, !view.hasMarkedText() {
+            let selected = view.selectedRange()
+            view.font = font
+            view.typingAttributes[.font] = font
+            view.setSelectedRange(selected)
+            view.invalidateIntrinsicContentSize()
+            view.needsLayout = true
+        }
         if view.string != text, !view.hasMarkedText() {
             let selected = view.selectedRange()
             view.string = text

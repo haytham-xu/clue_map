@@ -668,22 +668,23 @@ final class ClueCanvasDocumentView: NSView {
     func frameTitleBounds(for id: UUID) -> CGRect? {
         guard let frame = board?.frames.first(where: { $0.id == id }), let rectangle = frameBounds[id],
               !frame.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let textWidth = (frame.title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width
+        let titleFont = TextStyleResolver.nativeFont(frame.titleTextStyle, size: 12, weight: .medium)
+        let textWidth = (frame.title as NSString).size(withAttributes: [.font: titleFont]).width
         let isTop: Bool
         switch frame.titlePosition {
         case .topLeft, .topCenter, .topRight: isTop = true
         case .bottomLeft, .bottomCenter, .bottomRight: isTop = false
         }
         var left = rectangle.minX, right = rectangle.maxX
-        var height = CanvasMetrics.frameTitleHeight
+        var height = max(CanvasMetrics.frameTitleHeight, ceil(titleFont.ascender - titleFont.descender + titleFont.leading) + 6)
         let y: CGFloat
         if frame.titlePlacement == .outside {
             y = isTop ? rectangle.minY - height : rectangle.maxY
         } else {
             let padding = min(8, rectangle.width / 4, rectangle.height / 4)
-            height = min(height, max(0, rectangle.height - padding * 2))
             let curved = frame.shape == .ellipse || frame.shape == .diamond
             let verticalInset = curved ? max(padding, rectangle.height * 0.18) : padding
+            height = min(height, max(0, rectangle.height - verticalInset * 2))
             y = isTop ? rectangle.minY + verticalInset : rectangle.maxY - verticalInset - height
             let nearestEdgeY = isTop ? y : y + height
             let relativeY = min(1, abs((nearestEdgeY - rectangle.midY) / (rectangle.height / 2)))
@@ -882,7 +883,7 @@ final class ClueCanvasDocumentView: NSView {
     private func repositionInlineTextEditor() {
         guard let session = inlineTextSession, let editor = textFrameEditor, let rectangle = frameBounds[session.id] else { return }
         editor.frame = viewRect(for: rectangle)
-        editor.configure(scale: camera.zoom)
+        editor.configure(scale: camera.zoom, textStyle: board?.frames.first { $0.id == session.id }?.textStyle)
         addSubview(editor, positioned: .above, relativeTo: nil)
     }
 
@@ -1017,12 +1018,12 @@ final class ClueCanvasDocumentView: NSView {
             case .topRight, .bottomRight: paragraph.alignment = .right
             }
             (frame.title as NSString).draw(in: viewRect(for: title).insetBy(dx: 3 * camera.zoom, dy: 3 * camera.zoom),
-                withAttributes: [.font: NSFont.systemFont(ofSize: 12 * camera.zoom, weight: .medium),
+                withAttributes: [.font: TextStyleResolver.nativeFont(frame.titleTextStyle, size: 12, weight: .medium, scale: camera.zoom),
                                  .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
         }
         if !frame.text.isEmpty, inlineTextSession?.id != frame.id {
             let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.lineBreakMode = .byWordWrapping
-            let font = NSFont.systemFont(ofSize: 16 * camera.zoom)
+            let font = TextStyleResolver.nativeFont(frame.textStyle, size: 16, scale: camera.zoom)
             let target = viewRect(for: rectangle).insetBy(dx: 16 * camera.zoom, dy: 12 * camera.zoom)
             guard target.width > 1, target.height > 1 else { return }
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]

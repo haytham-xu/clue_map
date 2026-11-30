@@ -30,7 +30,7 @@ struct NotesContentPreview: View {
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 24) {
                         if ClueCardGeometry.hasHeader(card) {
-                            Text(verbatim: card.header).font(.system(size: 26, weight: .semibold))
+                            Text(verbatim: card.header).font(TextStyleResolver.swiftUIFont(card.headerTextStyle, size: 26, weight: .semibold))
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier("clue-map-note-preview-title-" + card.id.uuidString)
@@ -68,11 +68,11 @@ struct NotesContentPreview: View {
     @ViewBuilder private func documentBlock(_ block: ContentBlock, readingWidth: CGFloat) -> some View {
         switch block.kind {
         case .text:
-            Text(verbatim: block.text).font(.system(size: 15)).lineSpacing(5)
+            Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15)).lineSpacing(5)
                 .foregroundStyle(.primary).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         case .markdown:
-            MarkdownBlockView(source: block.text, fontSize: 15).foregroundStyle(.primary)
+            MarkdownBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle).foregroundStyle(.primary)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
@@ -81,7 +81,7 @@ struct NotesContentPreview: View {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "link").font(.system(size: 13)).padding(.top, 2)
                         Text(verbatim: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
-                            .font(.system(size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                            .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(.tertiary)
                     }.foregroundStyle(Color.accentColor)

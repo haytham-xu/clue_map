@@ -41,7 +41,7 @@ struct ClueCardView: View {
     /// still grow beyond this minimum.
     private var minimumContentHeight: CGFloat {
         guard let height = card.height else { return 0 }
-        let header: CGFloat = hasHeader ? MapTheme.cardHeaderHeight : 0
+        let header = ClueCardGeometry.headerHeight(card)
         let details: CGFloat = hasDetails ? 34 : 0
         let separators: CGFloat = (hasHeader && !contentBlocks.isEmpty ? 0.7 : 0)
             + (hasDetails && (hasHeader || !contentBlocks.isEmpty) ? 0.7 : 0)
@@ -49,7 +49,7 @@ struct ClueCardView: View {
     }
     private var manualContentHeight: CGFloat? {
         fixedShellHeight.map { height in
-            let header = hasHeader ? MapTheme.cardHeaderHeight * scale : 0
+            let header = ClueCardGeometry.headerHeight(card) * scale
             let details = hasDetails ? 34 * scale : 0
             let separators = (hasHeader ? 0.7 : 0) + (hasDetails ? 0.7 : 0)
             return max(24 * scale, height - header - details - separators * scale)
@@ -74,11 +74,11 @@ struct ClueCardView: View {
                 HStack(spacing: 9 * scale) {
                     Circle().fill(MapTheme.accent.opacity(0.75)).frame(width: 6 * scale, height: 6 * scale)
                     Text(verbatim: card.header)
-                        .font(.system(size: 14 * scale, weight: .semibold)).lineLimit(1)
+                        .font(TextStyleResolver.swiftUIFont(card.headerTextStyle, size: 14, weight: .semibold, scale: scale)).lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(.horizontal, MapTheme.cardPadding * scale).frame(height: MapTheme.cardHeaderHeight * scale)
+                .padding(.horizontal, MapTheme.cardPadding * scale).frame(height: ClueCardGeometry.headerHeight(card) * scale)
             }
             if !contentBlocks.isEmpty {
                 if hasHeader { divider }
@@ -155,12 +155,12 @@ struct ClueCardView: View {
         switch block.kind {
         case .text:
             if !block.text.isEmpty {
-                Text(verbatim: block.text).font(.system(size: 13 * scale)).lineSpacing(4 * scale)
+                Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, scale: scale)).lineSpacing(4 * scale)
                     .foregroundStyle(.primary.opacity(0.80)).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
         case .markdown:
-            MarkdownBlockView(source: block.text, fontSize: 13, scale: scale)
+            MarkdownBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
                 .foregroundStyle(.primary.opacity(0.80))
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
