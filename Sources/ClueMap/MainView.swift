@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainView: View {
+    static let inspectorWidth: CGFloat = 360
     @ObservedObject var store: AppStore
     @State private var renameBoardID: UUID?
     @State private var renameDraft = ""
@@ -27,30 +28,36 @@ struct MainView: View {
                     Spacer()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store.mode == .whiteboard, store.isReferencesInspectorVisible {
+            if store.mode == .whiteboard, rightInspectorVisible {
                 Divider()
-                ReferencesInspector(store: store).frame(width: 340)
-            } else if store.mode == .whiteboard, store.isFrameInspectorVisible, store.currentFrame != nil {
-                Divider()
-                FrameInspector(store: store).frame(width: 310)
-            } else if store.mode == .whiteboard, store.isConnectionInspectorVisible, store.currentConnection != nil {
-                Divider()
-                ConnectionInspector(store: store).frame(width: 310)
+                Group {
+                    if store.isCardInspectorVisible, let id = store.selectedCardID, let board = store.currentBoard,
+                       let card = board.cards.first(where: { $0.id == id }) {
+                        CardInspector(store: store, request: EditorRequest(id: id, boardID: board.id, card: card))
+                    } else if store.isReferencesInspectorVisible {
+                        ReferencesInspector(store: store)
+                    } else if store.isFrameInspectorVisible, store.currentFrame != nil {
+                        if let text = store.currentFrame, text.shape == .text, let board = store.currentBoard {
+                            TextInspector(store: store, textID: text.id, boardID: board.id).id(text.id).id(board.id)
+                        } else {
+                            FrameInspector(store: store)
+                        }
+                    } else if store.isConnectionInspectorVisible, store.currentConnection != nil {
+                        ConnectionInspector(store: store)
+                    } else {
+                        Text("Select an element to edit its properties.")
+                            .font(.callout).foregroundStyle(.secondary).padding(18)
+                    }
+                }.frame(width: Self.inspectorWidth)
             }
         }.frame(minWidth: 960, minHeight: 660)
         .disabled(store.isClosing)
+        .background(CardPopupPresenter(store: store).frame(width: 0, height: 0))
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.16), value: store.isSidebarCollapsed)
-        .animation(.easeInOut(duration: 0.16), value: store.isConnectionInspectorVisible)
         .onChange(of: store.isSidebarCollapsed) { _, collapsed in if collapsed { commitBoardRename() } }
         .onChange(of: store.mode) { _, _ in commitBoardRename() }
         .onChange(of: store.workspace.selectedBoardID) { _, current in if renameBoardID != current { commitBoardRename() } }
-        .background(CardEditorPresenter(store: store))
-        .onChange(of: store.editor?.reference) { previous, current in
-            if previous != current, let previous {
-                CardDraftSession.requestSave(cardID: previous.cardID, namespace: store.noteNamespace(for: previous))
-            }
-        }
         .alert("Unable to complete the action", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
             Button("OK", role: .cancel) { store.errorMessage = nil }
         } message: { Text(store.errorMessage ?? "") }
@@ -204,14 +211,16 @@ struct MainView: View {
             let compact = proxy.size.width < 600
             let padding: CGFloat = compact ? 10 : 16
             let spacing: CGFloat = compact ? 8 : 12
-            let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 132 : 168) : 0
+            let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 102 : 130) : 0
             let sideWidth = max(0, min(320, (proxy.size.width - padding * 2 - centerWidth - spacing * 2) / 2))
             HStack(spacing: spacing) {
                 toolbarTitle(board).frame(width: sideWidth, alignment: .leading)
                 Group {
                     if store.mode == .whiteboard {
-                        FrameToolbar(compact: compact) { shape in
-                            commitBoardRename(); _ = store.createFrame(shape: shape)
+                        FrameToolbar(compact: compact) { item in
+                            commitBoardRename()
+                            if item == .filledRoundedRectangle { _ = store.createPresetFrame() }
+                            else { _ = store.createFrame(shape: item.shape) }
                         }.frame(width: centerWidth, height: 30)
                     } else { Spacer(minLength: 0) }
                 }.frame(maxWidth: .infinity)
@@ -221,12 +230,14 @@ struct MainView: View {
     }
 
     private func toolbarTitle(_ board: ClueBoard) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let textCount = board.frames.filter { $0.shape == .text }.count
+        let shapeCount = board.frames.count - textCount
+        return VStack(alignment: .leading, spacing: 3) {
             Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name)
                 .font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 .accessibilityIdentifier("clue-map-board-title")
             Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
-                "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(board.frames.count) \(board.frames.count == 1 ? "shape" : "shapes") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
+                "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(shapeCount) \(shapeCount == 1 ? "shape" : "shapes") · \(textCount) \(textCount == 1 ? "text element" : "text elements") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
@@ -253,7 +264,7 @@ struct MainView: View {
                         identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 260) {
                             commitBoardRename(); store.toggleReferencesInspector()
                         }.frame(width: proxy.size.width >= 260 ? 88 : buttonSize, height: buttonSize)
-                    PanelIconButton(symbol: "sidebar.right", label: rightInspectorVisible ? "Hide inspector" : "Show inspector",
+                    PanelIconButton(symbol: "sidebar.right", label: store.isInspectorPinned ? "Hide inspector" : "Pin inspector",
                                     identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
                         toggleRightInspector()
                     }.frame(width: buttonSize, height: buttonSize)
@@ -263,21 +274,17 @@ struct MainView: View {
     }
 
     private var rightInspectorVisible: Bool {
-        store.isReferencesInspectorVisible || store.isFrameInspectorVisible || store.isConnectionInspectorVisible
+        store.isInspectorPinned || store.isCardInspectorVisible || store.isReferencesInspectorVisible || store.isFrameInspectorVisible || store.isConnectionInspectorVisible
     }
     private func toggleRightInspector() {
-        if store.isReferencesInspectorVisible { store.closeReferencesInspector() }
-        else if store.isFrameInspectorVisible { store.closeFrameInspector() }
-        else if store.isConnectionInspectorVisible { store.closeConnectionInspector() }
-        else if let id = store.selectedFrameID { store.editFrame(id) }
-        else if let id = store.selectedConnectionID { store.editConnection(id) }
-        else { store.toggleReferencesInspector() }
+        store.togglePinnedProperties()
     }
 
     private func canvas(_ board: ClueBoard) -> some View {
         ZStack {
             MapCanvasView(board: board, selectedCardID: store.selectedCardID, selectedConnectionID: store.selectedConnectionID,
-                actions: CanvasActions(selectCard: store.selectCard, selectConnection: store.selectConnection,
+                actions: CanvasActions(selectCard: store.selectCard,
+                    selectConnection: { store.selectConnection($0, revealInspector: false) },
                     moveCard: { store.moveCard($0, to: $1, final: $2) },
                     connect: { store.connect($0, from: $1, $2, to: $3) },
                     editCard: store.editCard, toggleDetails: store.toggleDetails, deleteSelection: store.deleteSelection,
@@ -294,7 +301,7 @@ struct MainView: View {
                     freeRouteChanged: { store.setFreeConnectionWaypoints($0, waypoints: $1, final: $2) },
                     resizeCard: { store.resizeCard($0, width: $1, height: $2, final: $3) },
                     cancelCardResize: store.cancelCardResize,
-                    selectFrame: store.selectFrame,
+                    selectFrame: { store.selectFrame($0, revealInspector: false) },
                     moveFrame: { if store.currentBoard?.id == board.id { store.moveFrame($0, to: $1, final: $2) } },
                     resizeFrame: { if store.currentBoard?.id == board.id { store.resizeFrame($0, width: $1, height: $2, final: $3) } },
                     editFrame: store.editFrame, newFrame: { _ = store.createFrame(at: $0) },
@@ -304,14 +311,17 @@ struct MainView: View {
                     groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer,
                     updateTextFrame: { store.saveFrameText($0, text: $1, in: board.id) },
                     resizeElements: { store.resizeElements($0, final: $1, in: board.id) },
-                    cancelElementResize: { store.cancelElementResize(in: board.id) }),
+                    cancelElementResize: { store.cancelElementResize(in: board.id) },
+                    createLinkedFrame: { store.createLinkedFrame(from: $0, at: $1, in: board.id) },
+                    inspectCard: store.inspectCard),
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
                         openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews))
                 }, newConnectionType: store.newConnectionType,
                 requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil,
-                selectedFrameID: store.selectedFrameID, selectedElementIDs: store.selectedElementIDs, editTrigger: store.cardEditTrigger)
+                selectedFrameID: store.selectedFrameID, selectedElementIDs: store.selectedElementIDs,
+                editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true)
             if board.cards.isEmpty && board.frames.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))
@@ -328,7 +338,7 @@ struct MainView: View {
             Image(systemName: store.mode == .notes ? "doc.text" : "cursorarrow").font(.system(size: 9))
             if store.mode == .notes { Text("\(notesCount) \(notesCount == 1 ? "note" : "notes")") }
             else { Text(store.selectedConnectionID != nil ? "Edit in the inspector · Delete to remove" :
-                 store.cardEditTrigger.canvasHint)
+                 "Double-click to edit · Right-click for actions")
                 .lineLimit(1) }
             Spacer()
             Text(store.mode == .notes ? "⌘N New Note" : "⌘V Paste").padding(.trailing, 12)

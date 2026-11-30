@@ -16,11 +16,12 @@ public struct RoutingNode: Sendable {
     public var isObstacle: Bool
     /// Free endpoints follow a non-obstacle Frame's actual outline.
     public var boundaryShape: FrameShape
+    public var cornerRadius: CGFloat
 
     public init(
         id: UUID, rect: CGRect, anchorRect: CGRect? = nil,
         additionalObstacles: [CGRect] = [], isObstacle: Bool = true,
-        boundaryShape: FrameShape = .rectangle
+        boundaryShape: FrameShape = .rectangle, cornerRadius: CGFloat = 18
     ) {
         self.id = id
         self.rect = rect
@@ -28,6 +29,7 @@ public struct RoutingNode: Sendable {
         self.additionalObstacles = additionalObstacles
         self.isObstacle = isObstacle
         self.boundaryShape = boundaryShape
+        self.cornerRadius = cornerRadius
     }
 }
 
@@ -279,6 +281,21 @@ public enum ObstacleRouter {
 
     private static func rayBoundaryPoint(_ node: RoutingNode, toward target: CGPoint) -> CGPoint {
         let rectangle = node.anchorRect.standardized
+        if !node.isObstacle, node.boundaryShape == .roundedRectangle {
+            let radius = min(max(0, node.cornerRadius), min(rectangle.width, rectangle.height) / 2)
+            let outer = rayBoundaryPoint(rectangle, toward: target)
+            let center = centre(rectangle)
+            let inner = rectangle.insetBy(dx: radius, dy: radius)
+            var low: CGFloat = 0, high: CGFloat = 1
+            for _ in 0..<40 {
+                let t = (low + high) / 2
+                let point = CGPoint(x: center.x + (outer.x - center.x) * t, y: center.y + (outer.y - center.y) * t)
+                let dx = max(inner.minX - point.x, 0, point.x - inner.maxX)
+                let dy = max(inner.minY - point.y, 0, point.y - inner.maxY)
+                if hypot(dx, dy) <= radius { low = t } else { high = t }
+            }
+            return CGPoint(x: center.x + (outer.x - center.x) * high, y: center.y + (outer.y - center.y) * high)
+        }
         guard !node.isObstacle, node.boundaryShape == .ellipse || node.boundaryShape == .diamond else {
             return rayBoundaryPoint(rectangle, toward: target)
         }
@@ -685,7 +702,7 @@ public enum ObstacleRouter {
                 isFinite($0) && $0.width > epsilon && $0.height > epsilon
             }
             return RoutingNode(id: node.id, rect: rect, anchorRect: anchorRect, additionalObstacles: additional,
-                               isObstacle: node.isObstacle, boundaryShape: node.boundaryShape)
+                               isObstacle: node.isObstacle, boundaryShape: node.boundaryShape, cornerRadius: node.cornerRadius)
         }
     }
 
@@ -712,6 +729,20 @@ public enum ObstacleRouter {
     private static func boundaryPoint(_ node: RoutingNode, side: Side, fraction: CGFloat, fixed: Bool) -> CGPoint {
         let rectangle = node.anchorRect
         let point = boundaryPoint(rectangle, side: side, fraction: fraction)
+        if !fixed, !node.isObstacle, node.boundaryShape == .roundedRectangle {
+            let radius = min(max(0, node.cornerRadius), min(rectangle.width, rectangle.height) / 2)
+            guard radius > 0 else { return point }
+            switch side {
+            case .left, .right:
+                let offset = max(rectangle.minY + radius - point.y, 0, point.y - (rectangle.maxY - radius))
+                let inset = radius - sqrt(max(0, radius * radius - offset * offset))
+                return CGPoint(x: side == .left ? rectangle.minX + inset : rectangle.maxX - inset, y: point.y)
+            case .top, .bottom:
+                let offset = max(rectangle.minX + radius - point.x, 0, point.x - (rectangle.maxX - radius))
+                let inset = radius - sqrt(max(0, radius * radius - offset * offset))
+                return CGPoint(x: point.x, y: side == .top ? rectangle.minY + inset : rectangle.maxY - inset)
+            }
+        }
         // Fixed midpoint ports and real Card obstacles retain their exact
         // rectangle behavior. Floating Frame exits intersect the chosen lane
         // with the shape before path search, keeping nested Card avoidance safe.

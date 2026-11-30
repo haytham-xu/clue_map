@@ -10,6 +10,8 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
     var requestsFocus = false
     var didFocus: (() -> Void)? = nil
     var textStyle: TextStyle? = nil
+    var defaultFontSize: CGFloat = 15
+    var accessibilityLabel = "Note text"
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -23,7 +25,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
         view.isSelectable = true
         view.drawsBackground = false
         view.textColor = .labelColor
-        let font = TextStyleResolver.nativeFont(textStyle, size: 15)
+        let font = TextStyleResolver.nativeFont(textStyle, size: defaultFontSize)
         view.font = font
         view.textContainerInset = NSSize(width: 3, height: 5)
         view.textContainer?.lineFragmentPadding = 0
@@ -51,8 +53,8 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
         context.coordinator.parent = self
         view.identifier = NSUserInterfaceItemIdentifier(identifier)
         view.setAccessibilityIdentifier(identifier)
-        view.setAccessibilityLabel("Note text")
-        let font = TextStyleResolver.nativeFont(textStyle, size: 15)
+        view.setAccessibilityLabel(accessibilityLabel)
+        let font = TextStyleResolver.nativeFont(textStyle, size: defaultFontSize)
         if view.font != font, !view.hasMarkedText() {
             let selected = view.selectedRange()
             view.font = font

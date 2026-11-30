@@ -60,9 +60,9 @@ struct ClueMapApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
-                    .keyboardShortcut("n").disabled(!store.isReady || store.editor != nil)
+                    .keyboardShortcut("n").disabled(!store.isReady)
                 Button(store.mode == .notes ? "New Folder" : "New Board") { store.createBoard(name: store.mode == .notes ? "New Folder" : "New Board") }
-                    .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
+                    .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!store.isReady)
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { store.undo() }.keyboardShortcut("z")
@@ -70,7 +70,7 @@ struct ClueMapApp: App {
             }
             CommandGroup(after: .pasteboard) {
                 Button(store.mode == .notes ? "Paste as new note" : "Paste as new card") { store.paste(at: store.visibleCenter) }
-                    .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!store.isReady || store.editor != nil)
+                    .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!store.isReady)
             }
             CommandMenu("View") {
                 Button("Canvas") { store.setMode(.whiteboard) }.keyboardShortcut("1")
@@ -86,7 +86,7 @@ struct ClueMapApp: App {
                 }
                 Button(store.mode == .notes ? "Delete selected note" : "Delete selected") { store.deleteSelection() }
                     .disabled(store.mode == .notes ? store.selectedNote == nil :
-                        (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil) || store.editor != nil)
+                        (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil))
             }
         }
         Settings { SettingsView(store: store).tint(MapTheme.accent) }

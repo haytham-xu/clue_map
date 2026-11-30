@@ -160,7 +160,7 @@ struct SelectionResizeStoreTests {
             let created = try #require(store.createFrame(shape: .diamond))
             #expect(store.currentFrame?.id == created && store.currentFrame?.title.isEmpty == true && store.isFrameInspectorVisible)
             let text = try #require(store.createFrame(shape: .text))
-            #expect(store.currentFrame?.id == text && !store.isFrameInspectorVisible)
+            #expect(store.currentFrame?.id == text && store.isFrameInspectorVisible)
         }
     }
 

@@ -3,7 +3,7 @@ import ClueMapCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum CardEditorPresentation: Equatable { case panel, notes }
+enum CardEditorPresentation: Equatable { case panel, inspector, notes, popup, layout }
 
 struct CardEditor: View {
     @Environment(\.dismiss) private var dismiss
@@ -25,6 +25,8 @@ struct CardEditor: View {
     private let initialLocation: NoteID?
     private let headerPlaceholder: String?
     private var isNotes: Bool { presentation == .notes }
+    private var isInspector: Bool { presentation == .inspector }
+    private var autosaves: Bool { isNotes || isInspector || presentation == .popup || presentation == .layout }
     private var ownsSession: Bool { initialLocation == nil || session.location == initialLocation }
 
     init(card: ClueCard, assets: AssetRepository, save: @escaping (ClueCard) -> Void,
@@ -54,10 +56,10 @@ struct CardEditor: View {
 
     var body: some View {
         Group {
-            if isNotes {
+            if autosaves {
                 editorBody.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .textBackgroundColor))
-                    .accessibilityIdentifier("clue-map-note-editor")
+                    .background(Color(nsColor: isNotes ? .textBackgroundColor : .windowBackgroundColor))
+                    .accessibilityIdentifier(isNotes ? "clue-map-note-editor" : "clue-map-card-editor")
             } else {
                 editorBody.frame(maxWidth: .infinity).frame(height: editorHeight)
                     .background(Color(nsColor: .windowBackgroundColor))
@@ -73,11 +75,12 @@ struct CardEditor: View {
             if !session.geometryEdits.isEmpty { scheduleCheckpoint() }
         }
         .onChange(of: synchronizationRevision) { _, _ in
-            guard isNotes, ownsSession else { return }
+            guard autosaves, ownsSession else { return }
             checkpointTask?.cancel()
             session.reloadFromExternal(currentCard)
         }
         .onAppear {
+            if autosaves { session.attachPresentation() }
             if isNotes, session.draft.header.isEmpty,
                let block = session.draft.content.first, block.kind == .text || block.kind == .markdown, block.text.isEmpty {
                 focusedBlockID = block.id
@@ -85,31 +88,41 @@ struct CardEditor: View {
         }
         .onDisappear {
             checkpointTask?.cancel()
+            defer { if autosaves { session.detachPresentation() } }
             guard ownsSession else { return }
-            if isNotes {
+            if autosaves {
                 session.checkpoint()
                 // A checkpoint can synchronously move the draft to another
                 // Folder. Its new editor must keep that session alive.
                 guard ownsSession else { return }
             }
-            session.requestSave()
+            if !autosaves { session.requestSave() }
             if isNotes { endEditing?() }
         }
     }
 
     private var editorBody: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                CardGeometryRail(session: session).frame(width: 128).frame(maxHeight: .infinity)
-                Divider()
-                HSplitView {
-                    editingColumn.frame(minWidth: isNotes ? 170 : 260, idealWidth: isNotes ? 330 : 500,
-                                        maxWidth: .infinity, maxHeight: .infinity)
-                    livePreview
-                        .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+            if presentation == .layout {
+                ScrollView { CardGeometryRail(session: session, compact: true).padding(18) }
+                    .accessibilityIdentifier("clue-map-card-layout")
+            } else if isInspector {
+                editingColumn.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HStack(spacing: 0) {
+                    if presentation != .popup {
+                        CardGeometryRail(session: session).frame(width: 128).frame(maxHeight: .infinity)
+                        Divider()
+                    }
+                    HSplitView {
+                        editingColumn.frame(minWidth: isNotes ? 170 : 260, idealWidth: isNotes ? 330 : 500,
+                                            maxWidth: .infinity, maxHeight: .infinity)
+                        livePreview
+                            .frame(minWidth: 140, idealWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
+                .accessibilityIdentifier("clue-map-editor-split")
             }
-            .accessibilityIdentifier("clue-map-editor-split")
             editorFooter
         }
     }
@@ -130,6 +143,12 @@ struct CardEditor: View {
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
+                    if isInspector {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Layout").font(.system(size: 12, weight: .semibold))
+                            CardGeometryRail(session: session, compact: true)
+                        }
+                    }
                     Toggle("Show in Notes", isOn: $session.draft.isNote)
                         .toggleStyle(.checkbox).font(.system(size: 12))
                         .help("Only checked cards appear in Notes.")
@@ -152,12 +171,12 @@ struct CardEditor: View {
                             Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
-                    DisclosureGroup("Title font") {
-                        TextStyleControls(title: "Font", style: $session.draft.headerTextStyle,
-                            defaultSize: isNotes ? 26 : 14, defaultWeight: .semibold,
-                            identifierPrefix: "clue-map-header-font-" + session.draft.id.uuidString)
-                            .padding(.top, 8)
-                    }.font(.system(size: 12)).accessibilityIdentifier("clue-map-header-font-disclosure")
+                    if isInspector || presentation == .popup {
+                        titleFontControls
+                    } else {
+                        DisclosureGroup("Title font") { titleFontControls.padding(.top, 8) }
+                            .font(.system(size: 12)).accessibilityIdentifier("clue-map-header-font-disclosure")
+                    }
                     contentSection(title: "Content", subtitle: "Visible on the board when it contains blocks", items: $session.draft.content, isDetails: false)
                     if isNotes {
                         Divider()
@@ -181,6 +200,12 @@ struct CardEditor: View {
         let hint = headerPlaceholder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !hint.isEmpty else { return "Title (optional)" }
         return headerHintDismissed ? "" : hint
+    }
+
+    private var titleFontControls: some View {
+        TextStyleControls(title: isInspector ? "Title font" : "Font", style: $session.draft.headerTextStyle,
+            defaultSize: isNotes ? 26 : 14, defaultWeight: .semibold,
+            identifierPrefix: "clue-map-header-font-" + session.draft.id.uuidString)
     }
 
     private var referencesSection: some View {
@@ -212,16 +237,16 @@ struct CardEditor: View {
     }
 
     @ViewBuilder private var editorFooter: some View {
-            if !isNotes || session.importsInFlight > 0 || session.error != nil {
+            if presentation == .panel || session.importsInFlight > 0 || session.error != nil {
                 Divider()
                 HStack {
                     if session.importsInFlight > 0 {
                         ProgressView().controlSize(.small)
-                        if isNotes { Text("Adding media…").font(.caption).foregroundStyle(.secondary) }
+                        Text("Adding media…").font(.caption).foregroundStyle(.secondary)
                     }
                     if let error = session.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
                     Spacer()
-                    if !isNotes {
+                    if presentation == .panel {
                         EditorActionButton(title: "Cancel", identifier: "clue-map-editor-cancel", small: false) {
                             session.cancel(); closeEditor()
                         }.fixedSize()
@@ -248,8 +273,12 @@ struct CardEditor: View {
     }
 
     private func scheduleCheckpoint() {
-        guard isNotes, ownsSession else { return }
+        guard autosaves, ownsSession else { return }
         checkpointTask?.cancel()
+        if !isNotes {
+            session.checkpoint()
+            return
+        }
         let draftSession = session
         let owner = initialLocation
         checkpointTask = Task { @MainActor in
@@ -398,14 +427,13 @@ private struct EditorBlockRow: View {
                 .allowsHitTesting(!quietText || hovering || focusedBlockID.wrappedValue == block.id)
             editor
             if block.kind == .text || block.kind == .markdown || block.kind == .link {
-                DisclosureGroup("Font") {
-                    TextStyleControls(title: "Typography", style: $block.textStyle,
-                        defaultSize: isNotes ? 15 : (block.kind == .link ? 12 : 13),
-                        defaultWeight: block.kind == .link ? .medium : .regular,
-                        identifierPrefix: "clue-map-block-font-" + block.id.uuidString)
-                        .padding(.top, 8)
-                }.font(.system(size: 11)).foregroundStyle(.secondary)
-                    .accessibilityIdentifier("clue-map-block-font-disclosure-" + block.id.uuidString)
+                if presentation == .inspector || presentation == .popup {
+                    fontControls
+                } else {
+                    DisclosureGroup("Font") { fontControls.padding(.top, 8) }
+                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .accessibilityIdentifier("clue-map-block-font-disclosure-" + block.id.uuidString)
+                }
             }
         }.padding(quietText ? 5 : 12)
             .background(Color.primary.opacity(quietText ? 0 : 0.025), in: RoundedRectangle(cornerRadius: 10))
@@ -415,6 +443,12 @@ private struct EditorBlockRow: View {
 
     private var title: String {
         switch block.kind { case .text: return "Text"; case .markdown: return "Markdown"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
+    }
+    private var fontControls: some View {
+        TextStyleControls(title: "Typography", style: $block.textStyle,
+            defaultSize: isNotes ? 15 : (block.kind == .link ? 12 : 13),
+            defaultWeight: block.kind == .link ? .medium : .regular,
+            identifierPrefix: "clue-map-block-font-" + block.id.uuidString)
     }
     private var symbol: String {
         switch block.kind { case .text: return "text.alignleft"; case .markdown: return "textformat"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }

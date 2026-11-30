@@ -4,23 +4,38 @@ import SwiftUI
 /// Explicit metadata edits stay in the same draft as text until it is saved.
 struct CardGeometryRail: View {
     @ObservedObject var session: CardDraftSession
+    var compact = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            Label("Layout", systemImage: "ruler").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 14) {
-                field(.width, title: "Width", value: session.draft.width)
-                field(.height, title: "Height", value: session.draft.height, automatic: true)
+        Group {
+            if compact {
+                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                    GridRow {
+                        field(.width, title: "Width", value: session.draft.width)
+                        field(.height, title: "Height", value: session.draft.height, automatic: true)
+                    }
+                    GridRow {
+                        field(.x, title: "X", value: session.draft.position.x)
+                        field(.y, title: "Y", value: session.draft.position.y)
+                    }
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 22) {
+                    Label("Layout", systemImage: "ruler").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 14) {
+                        field(.width, title: "Width", value: session.draft.width)
+                        field(.height, title: "Height", value: session.draft.height, automatic: true)
+                    }
+                    Divider()
+                    VStack(alignment: .leading, spacing: 14) {
+                        field(.x, title: "X", value: session.draft.position.x)
+                        field(.y, title: "Y", value: session.draft.position.y)
+                    }
+                    Spacer(minLength: 12)
+                }.padding(.horizontal, 14).padding(.vertical, 20)
+                    .background(Color.primary.opacity(0.025))
             }
-            Divider()
-            VStack(alignment: .leading, spacing: 14) {
-                field(.x, title: "X", value: session.draft.position.x)
-                field(.y, title: "Y", value: session.draft.position.y)
-            }
-            Spacer(minLength: 12)
-        }.padding(.horizontal, 14).padding(.vertical, 20)
-            .background(Color.primary.opacity(0.025))
-            .accessibilityIdentifier("clue-map-editor-layout")
+        }.accessibilityIdentifier("clue-map-editor-layout")
     }
 
     private func field(_ field: CardGeometryField, title: String, value: Double?, automatic: Bool = false) -> some View {

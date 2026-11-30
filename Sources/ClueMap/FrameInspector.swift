@@ -8,17 +8,27 @@ struct FrameInspector: View {
         VStack(spacing: 0) {
             HStack {
                 Text("Shape").font(.system(size: 15, weight: .semibold)); Spacer()
-                PanelIconButton(symbol: "xmark", label: "Close frame inspector", identifier: "clue-map-frame-close", action: store.closeFrameInspector)
-                    .frame(width: 24, height: 24)
+                if !store.isInspectorPinned {
+                    PanelIconButton(symbol: "xmark", label: "Close frame inspector", identifier: "clue-map-frame-close", action: store.closeFrameInspector)
+                        .frame(width: 24, height: 24)
+                }
             }.padding(18)
             Divider()
             if let frame = store.currentFrame {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
-                        nameSection(frame)
+                        if frame.fillColor == nil { nameSection(frame) }
                         Picker("Shape", selection: binding(\.shape, fallback: frame.shape)) {
-                            ForEach(FrameShape.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                            ForEach(FrameShape.allCases.filter { $0 != .text }, id: \.self) { Text($0.displayName).tag($0) }
                         }.accessibilityIdentifier("clue-map-frame-shape")
+                        if frame.shape == .roundedRectangle {
+                            number("Corner radius", keyPath: \.cornerRadius, fallback: frame.cornerRadius)
+                                .accessibilityIdentifier("clue-map-frame-corner-radius")
+                            Slider(value: binding(\.cornerRadius, fallback: frame.cornerRadius),
+                                   in: 0...max(frame.cornerRadius, min(frame.width, frame.height) / 2),
+                                   onEditingChanged: store.setFrameEditingGesture)
+                                .accessibilityLabel("Frame corner radius")
+                        }
                         Grid(horizontalSpacing: 12, verticalSpacing: 10) {
                             GridRow { number("X", keyPath: \.position.x, fallback: frame.position.x); number("Y", keyPath: \.position.y, fallback: frame.position.y) }
                             GridRow { number("Width", keyPath: \.width, fallback: frame.width); number("Height", keyPath: \.height, fallback: frame.height) }

@@ -17,6 +17,13 @@ final class CardDraftSession: ObservableObject {
     @Published var error: String?
     private enum Disposition { case editing, saveRequested, cancelled, finished }
     private var disposition = Disposition.editing
+    private var activePresentations = 0
+
+    func attachPresentation() { activePresentations += 1 }
+    func detachPresentation() {
+        activePresentations = max(0, activePresentations - 1)
+        if activePresentations == 0 { requestSave() }
+    }
     private let save: (ClueCard) -> Void
     private let reportError: (String) -> Void
     private var checkpointAction: ((ClueCard) -> Void)?

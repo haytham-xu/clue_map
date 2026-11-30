@@ -1,0 +1,940 @@
+{
+  "boards" : [
+    {
+      "cards" : [
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "A63F713C-C11F-4EEC-A847-61BD386144A4",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "## The question\nHow can a small team turn scattered material into a clear decision?\n\n- Capture the source\n- Connect related evidence\n- Keep the reasoning close",
+              "url" : ""
+            }
+          ],
+          "details" : [
+            {
+              "id" : "82B6A747-78BC-4181-8A13-C06B9D24A884",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "Success means a teammate can follow the decision without reading every source.",
+              "url" : ""
+            }
+          ],
+          "header" : "A calmer research workspace",
+          "id" : "1C7819DC-93C4-4C08-9F7B-97AE32C6C642",
+          "isDetailsExpanded" : false,
+          "isNote" : true,
+          "position" : {
+            "x" : 40,
+            "y" : 90
+          },
+          "references" : "Original fictional example created for the Clue Map gallery.",
+          "width" : 300
+        },
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "7718E897-45AF-4AB2-9D81-C7739B1319EE",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "Useful links get lost in chat.\n\nScreenshots lose their context.\n\nDecisions are hard to revisit.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+            {
+              "id" : "0D981687-2B44-4283-8BD9-9E9132850424",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "**Design implication:** keep sources and interpretation together.",
+              "url" : ""
+            }
+          ],
+          "header" : "What we observed",
+          "id" : "C4BFF752-E7C0-4615-9D1E-5C5814D805C3",
+          "isDetailsExpanded" : false,
+          "isNote" : false,
+          "position" : {
+            "x" : 430,
+            "y" : 100
+          },
+          "references" : "",
+          "width" : 270
+        },
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "5F611265-746F-4E2A-B3D2-4A5D5E670E69",
+              "kind" : "link",
+              "linkDisplayMode" : "link",
+              "text" : "Swift language guide",
+              "url" : "https:\/\/www.swift.org\/documentation\/"
+            },
+            {
+              "id" : "221A0041-E26D-4A5C-A418-B23B207FA573",
+              "kind" : "link",
+              "linkDisplayMode" : "link",
+              "text" : "Apple accessibility resources",
+              "url" : "https:\/\/developer.apple.com\/accessibility\/"
+            },
+            {
+              "id" : "9F855C9F-9C01-42BB-9E14-E6BA0B0F099E",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "Named links stay compact.\nPrivate research notes live in References.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+
+          ],
+          "header" : "Source library",
+          "id" : "05E6069A-003F-4037-BD99-B557C033A87B",
+          "isDetailsExpanded" : false,
+          "isNote" : false,
+          "position" : {
+            "x" : 800,
+            "y" : 95
+          },
+          "references" : "Public resource URLs; the example does not quote or fetch these pages.",
+          "width" : 280
+        },
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "assetID" : "3b149530-af0b-49bc-921e-b2c8be5c6388.png",
+              "id" : "6B74EE90-0310-4243-A116-F158279B53A4",
+              "kind" : "image",
+              "linkDisplayMode" : "link",
+              "text" : "",
+              "url" : ""
+            },
+            {
+              "id" : "1393FE90-D134-4378-9A20-0085F3CF2209",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "A locally managed image, kept beside the idea it explains.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+
+          ],
+          "header" : "From collection to clarity",
+          "id" : "CD0629E1-6647-4AB9-8F34-4AD5DF923F5E",
+          "isDetailsExpanded" : false,
+          "isNote" : false,
+          "position" : {
+            "x" : 40,
+            "y" : 420
+          },
+          "references" : "",
+          "width" : 300
+        },
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "8F974CC5-F328-4491-934B-F55B8B6D3D26",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "**One place for the whole story.**\n\nUse the canvas to connect evidence. Switch to Notes when the explanation needs room.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+            {
+              "id" : "03C201DA-E9A5-4244-83BD-791CD3837F27",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "Next: try the same structure on a real project, then remove anything that adds friction.",
+              "url" : ""
+            }
+          ],
+          "header" : "Working direction",
+          "id" : "4970228A-7F82-487F-BF41-2AB159EE1136",
+          "isDetailsExpanded" : false,
+          "isNote" : true,
+          "position" : {
+            "x" : 800,
+            "y" : 420
+          },
+          "references" : "",
+          "width" : 280
+        }
+      ],
+      "connections" : [
+        {
+          "a" : "1C7819DC-93C4-4C08-9F7B-97AE32C6C642",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.67,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "b" : "C4BFF752-E7C0-4615-9D1E-5C5814D805C3",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "0AE0AD29-A34B-4356-92CF-9706011BEF3C",
+          "style" : "polyline",
+          "type" : "free",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "C4BFF752-E7C0-4615-9D1E-5C5814D805C3",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.67,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "b" : "05E6069A-003F-4037-BD99-B557C033A87B",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "FE515CBA-6799-42CE-8EC5-D5D9AC814A9B",
+          "style" : "polyline",
+          "type" : "free",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "1C7819DC-93C4-4C08-9F7B-97AE32C6C642",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.67,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "b" : "CD0629E1-6647-4AB9-8F34-4AD5DF923F5E",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "EED90211-EE09-49A8-B0C8-D2C1C306C1CC",
+          "style" : "polyline",
+          "type" : "free",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "CD0629E1-6647-4AB9-8F34-4AD5DF923F5E",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.67,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "b" : "4970228A-7F82-487F-BF41-2AB159EE1136",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "3BEA415D-3D6C-499A-AF8D-AD26ECFEB63F",
+          "style" : "polyline",
+          "type" : "free",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "05E6069A-003F-4037-BD99-B557C033A87B",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.67,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "b" : "4970228A-7F82-487F-BF41-2AB159EE1136",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "7DFEF3E2-947E-4AB8-A77B-C0CCA2EAB4CE",
+          "style" : "polyline",
+          "type" : "free",
+          "waypoints" : [
+
+          ]
+        }
+      ],
+      "frames" : [
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 0.6,
+            "pattern" : "dashed",
+            "startMarker" : "none",
+            "width" : 1.65
+          },
+          "cornerRadius" : 18,
+          "fillOpacity" : 0.15,
+          "height" : 300,
+          "id" : "8D46899F-8790-4313-96A0-8401A96B4254",
+          "position" : {
+            "x" : 405,
+            "y" : 60
+          },
+          "shape" : "roundedRectangle",
+          "text" : "",
+          "title" : "Evidence & sources",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "titleTextStyle" : {
+            "size" : 14,
+            "weight" : "semibold"
+          },
+          "width" : 700
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.29,
+              "green" : 0.31,
+              "red" : 0.72
+            },
+            "endMarker" : "none",
+            "opacity" : 0.65,
+            "pattern" : "dashed",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 18,
+          "fillOpacity" : 0.15,
+          "height" : 90,
+          "id" : "A4D97FB9-25B6-445C-B5FD-9A5146E45E66",
+          "position" : {
+            "x" : 415,
+            "y" : 375
+          },
+          "shape" : "text",
+          "text" : "Collect widely.\nConnect deliberately.",
+          "textStyle" : {
+            "size" : 23,
+            "weight" : "medium"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 290
+        }
+      ],
+      "groups" : [
+
+      ],
+      "id" : "35B0B7A5-C595-41A5-971D-FDA9B4A85117",
+      "layerOrder" : [
+
+      ],
+      "name" : "Research studio",
+      "references" : "An original illustrative research board. Links are examples, not evidence for the fictional observations.",
+      "viewport" : {
+        "isCentered" : true,
+        "magnification" : 1,
+        "origin" : {
+          "x" : 560,
+          "y" : 345
+        }
+      }
+    },
+    {
+      "cards" : [
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "9E9EFC1F-F1B6-4DB1-8267-C54426FEBA5E",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "**A map, not a rigid tree.**\n\nPlace shapes where they make sense. Choose the connection ports; routing works around the content.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+
+          ],
+          "header" : "",
+          "id" : "5A2F2405-7C7A-46E0-8A26-388EB55F69EA",
+          "isDetailsExpanded" : false,
+          "isNote" : false,
+          "position" : {
+            "x" : 355,
+            "y" : 570
+          },
+          "references" : "",
+          "width" : 400
+        }
+      ],
+      "connections" : [
+        {
+          "a" : "2123B115-98E2-443D-B5AE-434E57C0BDEB",
+          "aPort" : "right",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "arrow",
+            "opacity" : 0.85,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 2
+          },
+          "b" : "AFE168D9-3534-4D7B-B78D-9B10DA7181B4",
+          "bPort" : "left",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "1CAE2ACA-3E04-4066-A600-D8D853B3909B",
+          "style" : "polyline",
+          "type" : "anchored",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "AFE168D9-3534-4D7B-B78D-9B10DA7181B4",
+          "aPort" : "right",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "arrow",
+            "opacity" : 0.85,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 2
+          },
+          "b" : "92B5D5DD-D180-4AAC-B138-B8BB28917F19",
+          "bPort" : "left",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "DD5E6063-47B5-4BF1-A778-52A2A45CAFA8",
+          "style" : "polyline",
+          "type" : "anchored",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "D205A123-E225-462D-9AD7-17FFF49CDD51",
+          "aPort" : "top",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "arrow",
+            "opacity" : 0.85,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 2
+          },
+          "b" : "2123B115-98E2-443D-B5AE-434E57C0BDEB",
+          "bPort" : "bottom",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "87565EC8-294A-4068-9ECD-3564297BA792",
+          "style" : "polyline",
+          "type" : "anchored",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "67DE2463-C685-4963-B844-A84CA78C1F24",
+          "aPort" : "top",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "arrow",
+            "opacity" : 0.85,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 2
+          },
+          "b" : "AFE168D9-3534-4D7B-B78D-9B10DA7181B4",
+          "bPort" : "bottom",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "EEBC4EBD-0C2D-4D5F-8584-E3B1F79D4BF4",
+          "style" : "polyline",
+          "type" : "anchored",
+          "waypoints" : [
+
+          ]
+        },
+        {
+          "a" : "92B5D5DD-D180-4AAC-B138-B8BB28917F19",
+          "aPort" : "bottom",
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "arrow",
+            "opacity" : 0.85,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 2
+          },
+          "b" : "D9BE9DDF-CB64-418E-8F8B-2225BA537C7F",
+          "bPort" : "top",
+          "freeWaypoints" : [
+
+          ],
+          "id" : "569CA78F-361A-4C87-8407-8F4C611F21E8",
+          "style" : "polyline",
+          "type" : "anchored",
+          "waypoints" : [
+
+          ]
+        }
+      ],
+      "frames" : [
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.66,
+            "green" : 0.46,
+            "red" : 0.25
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "2123B115-98E2-443D-B5AE-434E57C0BDEB",
+          "position" : {
+            "x" : 50,
+            "y" : 170
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Capture",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.66,
+              "green" : 0.46,
+              "red" : 0.25
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.66,
+            "green" : 0.46,
+            "red" : 0.25
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "AFE168D9-3534-4D7B-B78D-9B10DA7181B4",
+          "position" : {
+            "x" : 440,
+            "y" : 170
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Connect",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.43,
+              "green" : 0.52,
+              "red" : 0.27
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.43,
+            "green" : 0.52,
+            "red" : 0.27
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "92B5D5DD-D180-4AAC-B138-B8BB28917F19",
+          "position" : {
+            "x" : 830,
+            "y" : 170
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Discover",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.33,
+              "green" : 0.33,
+              "red" : 0.33
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.33,
+            "green" : 0.33,
+            "red" : 0.33
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "D205A123-E225-462D-9AD7-17FFF49CDD51",
+          "position" : {
+            "x" : 50,
+            "y" : 390
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Text & Markdown",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.33,
+              "green" : 0.33,
+              "red" : 0.33
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.33,
+            "green" : 0.33,
+            "red" : 0.33
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "67DE2463-C685-4963-B844-A84CA78C1F24",
+          "position" : {
+            "x" : 440,
+            "y" : 390
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Images & links",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.43,
+              "green" : 0.52,
+              "red" : 0.27
+            },
+            "endMarker" : "none",
+            "opacity" : 1,
+            "pattern" : "solid",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 10,
+          "fillColor" : {
+            "blue" : 0.43,
+            "green" : 0.52,
+            "red" : 0.27
+          },
+          "fillOpacity" : 0.1,
+          "height" : 70,
+          "id" : "D9BE9DDF-CB64-418E-8F8B-2225BA537C7F",
+          "position" : {
+            "x" : 830,
+            "y" : 390
+          },
+          "shape" : "roundedRectangle",
+          "text" : "Write the decision",
+          "textStyle" : {
+            "size" : 17,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 200
+        },
+        {
+          "appearance" : {
+            "color" : {
+              "blue" : 0.29,
+              "green" : 0.31,
+              "red" : 0.72
+            },
+            "endMarker" : "none",
+            "opacity" : 0.65,
+            "pattern" : "dashed",
+            "startMarker" : "none",
+            "width" : 1.5
+          },
+          "cornerRadius" : 18,
+          "fillOpacity" : 0.15,
+          "height" : 80,
+          "id" : "7AD3AB5C-972A-4D7D-AE07-83F1AA231324",
+          "position" : {
+            "x" : 265,
+            "y" : 30
+          },
+          "shape" : "text",
+          "text" : "From scattered input to a shared decision",
+          "textStyle" : {
+            "size" : 24,
+            "weight" : "semibold"
+          },
+          "title" : "",
+          "titlePlacement" : "outside",
+          "titlePosition" : "topLeft",
+          "width" : 580
+        }
+      ],
+      "groups" : [
+
+      ],
+      "id" : "41BD6327-4BC7-45FF-8AC7-8D1156DD2748",
+      "layerOrder" : [
+
+      ],
+      "name" : "Visual workflow",
+      "references" : "",
+      "viewport" : {
+        "isCentered" : true,
+        "magnification" : 1,
+        "origin" : {
+          "x" : 550,
+          "y" : 355
+        }
+      }
+    },
+    {
+      "cards" : [
+        {
+          "automaticallySizesWidth" : false,
+          "content" : [
+            {
+              "id" : "DD39E808-C3B3-414D-89E6-CECC433BD8FE",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "## Start with the question\nA useful research note explains **why the material matters**, not just where it came from.\n\nKeep the evidence on the canvas. Use this reading view to tell the story without moving or resizing the original Card.\n\n## A lightweight practice\n1. Capture a source and its context.\n2. Connect it to an observation.\n3. Write down what changed your mind.\n\n> The map shows the relationships. The note explains the reasoning.",
+              "url" : ""
+            },
+            {
+              "id" : "38417D04-31AD-4C95-A64E-BE9FCC8A7B47",
+              "kind" : "link",
+              "linkDisplayMode" : "link",
+              "text" : "Explore Swift documentation",
+              "url" : "https:\/\/www.swift.org\/documentation\/"
+            }
+          ],
+          "details" : [
+            {
+              "id" : "993E8BEE-A1F4-4465-9EBA-B34062937AA9",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "### Questions to revisit\n- What evidence would change this decision?\n- Which assumptions still need a test?",
+              "url" : ""
+            }
+          ],
+          "header" : "From evidence to a decision",
+          "id" : "6513D6CF-2FB1-48B7-BC0D-EEE119216BBE",
+          "isDetailsExpanded" : false,
+          "isNote" : true,
+          "position" : {
+            "x" : 60,
+            "y" : 80
+          },
+          "references" : "Original sample writing. The linked public documentation is included only to demonstrate a named link.",
+          "width" : 320
+        },
+        {
+          "automaticallySizesWidth" : true,
+          "content" : [
+            {
+              "id" : "BBE54218-370C-4B2F-9287-E5557881503B",
+              "kind" : "text",
+              "linkDisplayMode" : "link",
+              "text" : "References belong to the Card, but stay out of its visual preview. Keep source notes separate from the explanation.",
+              "url" : ""
+            }
+          ],
+          "details" : [
+
+          ],
+          "header" : "Keep the source close",
+          "id" : "D932351F-3DA1-4F8C-BE95-215040D38764",
+          "isDetailsExpanded" : false,
+          "isNote" : true,
+          "position" : {
+            "x" : 500,
+            "y" : 80
+          },
+          "references" : "",
+          "width" : 320
+        },
+        {
+          "automaticallySizesWidth" : true,
+          "content" : [
+            {
+              "id" : "ABB33283-5001-41D6-B49F-65EC93DBB6EC",
+              "kind" : "markdown",
+              "linkDisplayMode" : "link",
+              "text" : "- Is the question clear?\n- Can someone follow the evidence?\n- Is the next step explicit?",
+              "url" : ""
+            }
+          ],
+          "details" : [
+
+          ],
+          "header" : "Review checklist",
+          "id" : "CE36B084-F314-4420-A25A-4D8384500487",
+          "isDetailsExpanded" : false,
+          "isNote" : true,
+          "position" : {
+            "x" : 500,
+            "y" : 350
+          },
+          "references" : "",
+          "width" : 320
+        }
+      ],
+      "connections" : [
+
+      ],
+      "frames" : [
+
+      ],
+      "groups" : [
+
+      ],
+      "id" : "2F1B39DB-8DCB-46EB-A6B6-1CCA381B971F",
+      "layerOrder" : [
+
+      ],
+      "name" : "Field notebook",
+      "references" : "",
+      "viewport" : {
+        "isCentered" : true,
+        "magnification" : 1,
+        "origin" : {
+          "x" : 500,
+          "y" : 300
+        }
+      }
+    }
+  ],
+  "mode" : "whiteboard",
+  "schemaVersion" : 14,
+  "selectedBoardID" : "35B0B7A5-C595-41A5-971D-FDA9B4A85117"
+}

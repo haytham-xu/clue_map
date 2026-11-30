@@ -8,8 +8,10 @@ struct ReferencesInspector: View {
             HStack {
                 Text("References").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                PanelIconButton(symbol: "xmark", label: "Close references", identifier: "clue-map-references-close", action: store.closeReferencesInspector)
-                    .frame(width: 24, height: 24)
+                if !store.isInspectorPinned {
+                    PanelIconButton(symbol: "xmark", label: "Close references", identifier: "clue-map-references-close", action: store.closeReferencesInspector)
+                        .frame(width: 24, height: 24)
+                }
             }.padding(18)
             Divider()
             if let board = store.currentBoard {

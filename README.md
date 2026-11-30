@@ -1,8 +1,72 @@
 # Clue Map
 
-A native macOS clue board for connecting text, Markdown, links, images, videos and shapes. Built with SwiftUI and AppKit; data and media copies stay local.
+A native macOS workspace for collecting evidence, connecting ideas and writing the story behind them. Arrange rich Cards, shapes and text on a freeform canvas, then read and edit selected Cards in Notes without creating separate copies.
+
+Built with SwiftUI and AppKit. Workspace data and managed media copies stay local; no account is required.
 
 Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed under [MIT](LICENSE).
+
+## Core features
+
+| Capability | What you can do |
+| --- | --- |
+| **A freeform relationship canvas** | Arrange Cards, shapes and standalone text without a rigid tree. Pan, zoom, connect ideas, and keep your chosen positions. |
+| **Rich, readable Cards** | Combine ordered Text, Markdown, named links, images and native inline video. Title, Content and collapsible Details are optional; empty sections stay hidden. Content grows naturally instead of scrolling inside a Card. |
+| **Canvas and Notes, one source of truth** | Check **Show in Notes** to include a Card in a searchable current-Folder or All Notes list. Edit with a live document preview, then use **Show in Canvas** to return to its location. |
+| **Connections you control** | Use Free boundary endpoints or Anchored midpoint ports, obstacle-aware routing, editable route guides, stroke styles and optional endpoint markers. Connections never rearrange your content. |
+| **Visual organization** | Use filled or hollow shapes, adjustable rounded corners, typography, colors, layer ordering, marquee selection, groups and multi-element resizing. Connected ghosts speed up adding related Cards and shapes. |
+| **Sources beside the reasoning** | Keep Board and Card References separate from visible content. Choose compact links or cached metadata previews; refresh keeps the last successful preview if a fetch fails. |
+| **Native editing and local storage** | Double-click Cards for an autosaving edit/preview popup; edit filled shapes and Text directly on the canvas. Use temporary or pinned properties, Undo/Redo, versioned workspace storage and managed media copies. |
+
+Clue Map is a local visual research and note-taking tool, not an automatic tree-layout mind mapper. Cloud sync, real-time collaboration and general-purpose import/export are not currently provided. Link-preview fetching and opening external links use the network; local editing does not require it.
+
+## See it in use
+
+These are actual native app captures of the included, editable [example workspace](examples/showcase/workspace.json), not mockups. All sample writing is fictional and original; the diagram is generated locally. The examples require no remote media or preview fetches.
+
+### Research studio: collect and connect
+
+Bring a question, observations, named source links and an image into one board. A hollow Frame visually marks related material, standalone text adds context, and Details keeps supporting material out of the way.
+
+![Research studio with Markdown, text, source links, a managed image, a hollow Frame and connected Cards](docs/images/research-canvas.png)
+
+### Visual workflow: shape the relationships
+
+Use filled rounded rectangles, per-element typography and color, and Anchored connections with chosen ports. The arrows below are decorative endpoint markers; connections remain unlabeled.
+
+![Visual workflow with six styled shapes, a standalone heading and anchored connections with arrow markers](docs/images/visual-workflow.png)
+
+### Field notebook: turn a map into a readable explanation
+
+Notes offers a searchable list, inline editing and a pane-width reading preview of Markdown, links and Details. Only explicitly opted-in Cards appear here; they retain their owning Board and canvas geometry.
+
+![Field notebook showing the note list, native editor and live document preview including Details](docs/images/notes-workspace.png)
+
+### Card editing: write and preview together
+
+Double-click a Card for editing on the left and a live Card preview on the right. Changes autosave, including when you close the popup. Geometry stays in the canvas properties panel.
+
+![Autosaving Card popup with Markdown editing on the left and a live Card preview on the right](docs/images/card-editor.png)
+
+## Try the examples safely
+
+The [sample profile](examples/showcase/) contains three Boards, nine Cards, nine shape/text elements, ten connections and one managed image:
+
+| Board / Folder | Demonstrates |
+| --- | --- |
+| Research studio | Mixed content, Free connections, a hollow Frame, source References and two Cards opted into Notes |
+| Visual workflow | Filled shapes, custom fonts/colors, Anchored ports and arrow markers |
+| Field notebook | Three opted-in Notes, Markdown reading, links and supporting Details |
+
+After [building the app](#build), copy the sample into a fresh profile and launch the executable with that directory. Quit any other running Clue Map instance first. Do not copy it over your normal Application Support folder.
+
+```bash
+PROFILE="$(mktemp -d "${TMPDIR:-/tmp/}clue-map-example.XXXXXX")"
+cp -R examples/showcase/. "$PROFILE/"
+"dist/Clue Map.app/Contents/MacOS/ClueMap" --data-dir "$PROFILE"
+```
+
+Edits affect only that temporary copy. This is a ready-to-open workspace profile, not an in-app import format. The samples are not installed into existing user workspaces.
 
 ## Workspace
 
@@ -10,31 +74,37 @@ Switch between the centered, side-by-side **Canvas** and **Notes** buttons below
 
 - Create and switch between separate boards. Clicking a board selects it. Its trailing ellipsis offers Rename and References. Rename opens an inline field; Return or clicking outside saves, and Escape cancels.
 - Cards display only populated title, content and details sections. Content and details support ordered text, Markdown, links, images and videos. Markdown renders headings, emphasis, links, lists, quotes, fenced code and separators; Text preserves literal content.
-- Adding media creates a compact card without a title or details. Clicking opens a split editor by default, with structured editing on the left and a live card preview on the right. Settings offers single click, double click or right click. Dragging never opens the editor. Clicking outside saves and closes. Only Cancel discards changes, including a staged Folder choice. Pending imports finish before saving a closing editor.
+- Adding media creates a compact card without a title or details. Single-click selects Canvas elements. Double-click a Card for an autosaving popup with editing on the left and a live Card preview on the right, without Done or Cancel. Card Layout lives only in the right properties panel. Double-click filled Frames and standalone Text to edit their text directly on the Canvas. Right-click always opens the actions menu, including Open properties, layer and group commands. Settings no longer offers click-trigger preferences; old stored values do not change these interactions. Pending imports finish even if an editor closes. Notes retains its inline editing and document preview.
 - Images do not open on click and have no filename/caption row. Links show their display name only. Video plays inline with native controls; local MP4/MOV and other native-supported codecs are accepted, without autoplay.
 - Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and automatic-width policy; Undo reverses one resize gesture. Single media scales to fit. Text and Markdown Content remain complete, with height growing as needed and no internal Content scrollbar. Headers keep a stable minimum height, and extra manual height stays before the Details row so it remains at the bottom.
-- The editor's left Layout rail edits Width, Height, X and Y. Clearing Height returns to natural height. New cards automatically grow wider for longer Content, up to a readable column width. Dragging or entering Width keeps that manual width; tiny positive widths remain supported. Notes still previews the complete document at a readable size. Only explicitly edited geometry fields are saved.
+- Card Layout in the right Canvas inspector edits Width, Height, X and Y; Notes keeps its left Layout rail. Clearing Height returns to natural height. New cards automatically grow wider for longer Content, up to a readable column width. Dragging or entering Width keeps that manual width; tiny positive widths remain supported. Only explicitly edited geometry fields are saved.
 - Drag headers, or the top edge of an untitled card, to arrange clues. Pan and zoom in an unbounded canvas.
 - Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
-- The right connection inspector disappears completely when closed. It never opens a modal sheet.
+- All Canvas inspectors use the same 360-point width, so switching between Cards, Shapes, Text, connections and References keeps the same canvas area and camera center. The right panel disappears completely when closed.
 
 Drag a rectangle over empty canvas space to select multiple elements; drag any selected member to move them together. The selection has one bottom-right grip that resizes all selected Cards and Frames together, adjusting positions and dimensions from their captured starting bounds. One Undo reverses the entire resize; Escape restores the original geometry and automatic-width policy. Shift adds or removes selection. Right click offers **Group** and **Ungroup**. Grouped elements move together and each movement is one Undo action.
 
-Hover a card to reveal its four connection dots and a compact connected ghost. Clicking opens a new card editor with natural dimensions. Existing Content and Details sections each start with one empty block matching the parent's first block type. The parent title is a gray hint that disappears on first Title focus and is never saved as the child title. No parent text, URLs or media are copied. Empty media blocks provide Choose controls that fill their existing slot. Undo removes the created card and Free connection together. In right-click editing mode, hold Option while right-clicking for card actions.
+Hover a card to reveal its four connection dots and a compact connected ghost. Clicking opens a new Card popup with natural dimensions. Existing Content and Details sections each start with one empty block matching the parent's first block type. The parent title is a gray hint that disappears on first Title focus and is never saved as the child title. No parent text, URLs or media are copied. Empty media blocks provide Choose controls that fill their existing slot. Undo removes the created card and Free connection together.
 
 ## References and frames
 
-Click outside the current canvas element or selection to finish the operation, save edits and clear focus. Frame/connection inspectors and floating Card editors close after saving. Empty clicks inside hollow Frames or multi-selection gaps keep selection; another Card's native controls also finish the previous focus. Shift marquee, connection controls and resize grips keep their normal behavior.
+Click outside the current canvas element or selection to finish the operation, save edits and clear focus. Properties opened from a context menu close after saving. The top-right properties icon instead pins a persistent 360-point panel: it follows selection and remains open after background clicks until the icon is clicked again. Closing a Card popup or clicking outside it saves; its media picker does not dismiss it. Empty clicks inside hollow Frames or multi-selection gaps keep selection; another Card's native controls also finish the previous focus. Shift marquee, connection controls and resize grips keep their normal behavior.
 
 Every card has a permanent **References** text area after Details in its editor. It is separate from visible content and is omitted from both canvas cards and Notes previews. **References** in the Canvas toolbar opens a collapsible right inspector with the board's own references followed by every card's references; both levels can be edited there. Card references follow the card when it moves to another Folder.
 
-Five direct centered icon buttons create Rectangle, Rounded Rectangle, Ellipse, Diamond and Text. The board name stays on the left. The right toolbar has separate Add Image or Video, Add Card, References and inspector buttons. Clicking a Frame opens its right inspector. New Frame names start empty; six name positions (top/bottom, left/center/right) and Inside/Outside placement update live. Existing saved names keep their text and default to top-left outside placement. The inspector edits shape, size, position, center text, fill, border width, pattern, colors and opacity live. Hollow interiors pass clicks through; filled shapes cover elements according to their layer. Right click offers Bring to Front, Send to Back, Bring Forward and Send Backward. Selection never silently changes a layer. Frames can connect to cards and other frames; Free endpoints touch visible ellipse/diamond outlines and Anchored ports remain user chosen. Standalone Text follows the same single/double/right-click setting and edits directly on the canvas. Clicking outside or Command-Return saves; Escape cancels, with local text Undo. Frames belong to their board and do not appear as Notes.
+Four direct centered icon buttons create a Filled Rounded Rectangle, hollow Rounded Rectangle, Ellipse and Text. Text remains at the right end of that row. Factory defaults for the filled preset are 140 × 60, corner radius 10, white fill at 100% opacity and a solid, fully opaque 1.5-point graphite border. Settings > Filled rounded rectangle defaults configures its dimensions, radius, fill, colors, border width/pattern and opacities, with a reset button. User-configured preferences and existing elements are not overwritten by factory-default changes. Rectangle and Diamond remain supported in saved boards and the Shape inspector, without direct toolbar buttons. The board name stays on the left. The right toolbar has separate Add Image or Video, Add Card, References and properties buttons. Filled Frames have no visible Frame name or name controls; legacy names are retained in storage. Hollow Frame names support six positions and Inside/Outside placement. The Shape inspector edits shape, size, position, center text, fill, border width, pattern, colors and opacity live. Hollow interiors pass clicks through; filled shapes cover elements according to their layer. Right click offers Bring to Front, Send to Back, Bring Forward and Send Backward. Selection never silently changes a layer. Frames can connect to cards and other frames; Free endpoints touch visible outlines and Anchored ports remain user chosen.
+
+Rounded rectangles expose **Corner radius** in the right inspector, updating the visible outline, hit testing and Free endpoints live. A radius of zero gives square corners; larger radii are limited by the shape's size when rendered. Settings also configures the filled preset's default radius. Hover any filled Frame to reveal directional ghosts. Clicking one creates an empty Frame with the parent's size and visual style plus a Free connection, and can be undone/redone together. An occupied left/right slot offers siblings above and below it; occupied top/bottom slots offer siblings on the left and right. Further additions keep the original parent and skip existing Card/Frame bounds instead of overlapping or moving them. New ghosts remain available immediately after creation, including while crossing the newly created sibling. Frame ghost creation retains the inspector's open/closed state, camera and zoom, so the whiteboard does not shift. Names and center text are not copied. Covered ghost clicks, drags and stale Board callbacks cannot create elements.
+
+Inline text editing uses a transparent native editor without a separate field border, preserving the underlying shape's fill, outline and rounded corners.
+
+Standalone Text has its own Text inspector: text content, font family/size/weight, layout, arrangement and deletion. It has no Frame name, name placement, Shape, Fill or Border controls, and Shapes cannot be converted to Text through their picker. Existing text content, geometry and connections remain compatible with saved documents; legacy Frame-only metadata is retained in storage but not displayed for Text. Text and Shapes belong to their board and do not appear as Notes.
 
 ## Notes
 
-Notes lists only cards checked **Show in Notes** in their editor, with current Folder and **All Notes** scopes. Ordinary new cards, media cards and ghost cards are unchecked; **New Note** creates a checked card. Removing the check keeps the canvas card and its content. Existing cards without a saved check remain ordinary cards. Each whiteboard is also a Folder. Select a note to edit its full text, Markdown, links, images and videos on the left, with a live reading preview on the right. The preview renders the complete title, content and Details as a document, with readable fonts, natural wrapping and vertical scrolling. It has no card outline, fixed card size or zoom controls. Card dimensions and whiteboard disclosure do not constrain either Notes pane. Changes save automatically. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched. Whiteboard editing keeps the card preview and its Fit/100% controls.
+Notes lists only cards checked **Show in Notes** in their editor, with current Folder and **All Notes** scopes. Ordinary new cards, media cards and ghost cards are unchecked; **New Note** creates a checked card. Removing the check keeps the canvas card and its content. Existing cards without a saved check remain ordinary cards. Each whiteboard is also a Folder. Select a note to edit its full text, Markdown, links, images and videos on the left, with a live reading preview on the right. The preview renders the complete title, content and Details as a document, with readable fonts, natural wrapping and vertical scrolling. It has no card outline, fixed card size or zoom controls. Card dimensions and whiteboard disclosure do not constrain either Notes pane. Changes save automatically. Title and body snippets help identify untitled cards without changing their saved titles. Sort by existing Board order or title; sorting leaves the canvas untouched. The Canvas Card popup has its own live Card preview with Fit/100% controls; Notes uses an unscaled document preview instead.
 
-Choose **Folder** at the top of either editor to move a card to another whiteboard. Notes applies the move through autosave; the whiteboard panel applies it on Done or outside dismissal. The app follows the same card to its destination, retaining content, media, size and position. Moving a card detaches its connections on the source whiteboard. Undo returns the card and restores those connections; Redo moves it again. Pending imports follow the card. A destination with a conflicting card identity is unavailable. Folders are the existing whiteboards, with no separate copies or hierarchy.
+Choose **Folder** at the top of either editor to move a card to another whiteboard. Both Notes and the Canvas Card popup autosave the move. The app follows the same card to its destination, retaining content, media, size and position. Moving a card detaches its connections on the source whiteboard. Undo returns the card and restores those connections; Redo moves it again. Pending imports follow the card. A destination with a conflicting card identity is unavailable. Folders are the existing whiteboards, with no separate copies or hierarchy.
 
 **New Note** creates a card in the current Board. In All Notes, it follows the selected note's Board, or the current Board if none is selected. **Show in Canvas** selects the owning Board and focuses the same card. Ordinary mode switching preserves the whiteboard camera. Deleting a note removes its card and connections; Undo restores them. Pending media imports keep their original destination through navigation and quit.
 
@@ -51,7 +121,9 @@ Connections are undirected and unlabeled.
 - **Free** follows card edges and stays straight when the path is clear. Obstructions produce broad, smooth curved detours. Start from a source dot and drop on the destination card.
 - **Anchored** uses Top, Right, Bottom or Left midpoint anchors. Connect dot to dot. Both sides are editable in the inspector; routing keeps the choices while cards move.
 
-New connections start as Free. Select or double-click a line to open the inspector and change it to Anchored. Edit type, sides, straight/curve/polyline shape, width, color, opacity and solid/dashed/long-dash/dotted strokes. Changes appear immediately and save automatically. A slider gesture forms one undo step; color changes are coalesced.
+Releasing without a valid destination cancels the gesture and immediately removes the temporary line.
+
+New connections start as Free. Right-click a line and choose **Open properties**, or select it with the properties panel pinned, to change it to Anchored. Edit type, sides, straight/curve/polyline shape, width, color, opacity and solid/dashed/long-dash/dotted strokes. Changes appear immediately and save automatically. A slider gesture forms one undo step; color changes are coalesced.
 
 Width uses a logarithmic slider with magnetic recommendations at 1, 1.5, 2, 3, 4 and 6. Hold Option while dragging to bypass snapping, enter an exact value, or use the 0.1 stepper. Pattern options show stroke samples. Start and end can independently use None, Arrow, Dot or Diamond markers.
 
@@ -98,8 +170,22 @@ Opt-in native integration tests require isolated directories:
 
 Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CLUE_MAP_DATA_DIR overrides the normal system Application Support location.
 
+### Regenerate the examples and screenshots
+
+The opt-in fixture generator refuses an existing output directory. Set `SHOWCASE` to a new directory outside the repository, such as a path in your session's artifact folder:
+
+```bash
+CLUE_MAP_SHOWCASE_OUTPUT="$SHOWCASE" swift test --no-parallel --filter ReadmeShowcaseTests
+"dist/Clue Map.app/Contents/MacOS/ClueMap" \
+  --smoke-test --smoke-test-showcase \
+  --data-dir "$SHOWCASE/workspace" \
+  --report-dir "$SHOWCASE/screenshots"
+```
+
+The first command creates the three Boards and their managed image. The second runs the actual app against that isolated profile, captures the four views and exits. Review the PNGs before copying the workspace into `examples/showcase/` and the images into `docs/images/`. Do not copy smoke reports, logs or caches into the sample. The normal test suite also validates the checked-in sample's relationships and managed assets.
+
 ## Data and architecture
 
 ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
 
-Schema 13 reads versions 1–12 and adds optional section-specific font settings. Existing documents retain their original default fonts and Frame name position/placement, Note opt-in, Markdown, shape fills/text, layer order, groups, References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+Schema 14 reads versions 1–13 and adds per-Frame corner radius, defaulting to the previous 18 points when absent. Existing documents retain their section-specific typography, original default fonts and Frame name position/placement, Note opt-in, Markdown, shape fills/text, layer order, groups, References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.

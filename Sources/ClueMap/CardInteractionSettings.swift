@@ -17,6 +17,10 @@ enum CardEditTrigger: String, CaseIterable, Identifiable {
         case .rightClick: "Right-click to edit · Drag to select or move"
         }
     }
+    func opensInspector(clickCount: Int) -> Bool {
+        self == .singleClick || (self == .doubleClick && clickCount >= 2)
+    }
+    // Retain the original preference key so existing choices apply globally.
     static let preferenceKey = "cardEditTrigger"
 }
 

@@ -67,12 +67,12 @@ import Testing
         try await settle(surface)
         let canvas = surface.canvas
         canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -150, y: -30), surface: surface, window: window))
-        #expect(canvas.hoveredCardID == card.id && canvas.selectedElementIDs.isEmpty)
+        #expect(canvas.hoveredNodeID == card.id && canvas.selectedElementIDs.isEmpty)
         let ghost = try #require(canvas.linkedCardGhostRect(for: card.id))
         #expect(ghost.size == CGSize(width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight))
         // Traversing the bridge retains the original ghost without selection.
         canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -10, y: 0), surface: surface, window: window))
-        #expect(canvas.hoveredCardID == card.id)
+        #expect(canvas.hoveredNodeID == card.id)
         let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
         canvas.mouseDown(with: try mouse(.leftMouseDown, at: ghostPoint, surface: surface, window: window))
         canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, surface: surface, window: window))
@@ -84,6 +84,45 @@ import Testing
         canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
         canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
         #expect(connection?.0 == card.id && connection?.1 == .right && connection?.2 == target.id && connection?.3 == .left)
+    }
+
+    @Test(arguments: [ConnectionType.free, .anchored])
+    func unfinishedConnectionDisappearsOnRelease(type: ConnectionType) async throws {
+        let source = ClueCard(header: "Source", position: MapPoint(x: -260, y: -60), width: 220, height: 120, automaticallySizesWidth: false)
+        let target = ClueCard(header: "Target", position: MapPoint(x: 300, y: -60), width: 180, height: 120, automaticallySizesWidth: false)
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var connections = 0
+        surface.apply(configuration(ClueBoard(name: "Connection release", cards: [source, target]),
+            connect: { _, _, _, _ in connections += 1 }, connectFreely: { _, _ in connections += 1 }, type: type))
+        try await settle(surface)
+        let canvas = surface.canvas
+        let sourceBody = CGPoint(x: -150, y: -30)
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: sourceBody, surface: surface, window: window))
+        let start = try #require(canvas.portPoint(for: source.id, port: .right))
+        let empty = CGPoint(x: 220, y: 200)
+        let sample = surface.worldToView(CGPoint(x: (start.x + empty.x) / 2, y: (start.y + empty.y) / 2))
+        let before = try pixels(canvas, at: sample)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: empty, surface: surface, window: window))
+        #expect(try pixels(canvas, at: sample) != before)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: empty, surface: surface, window: window))
+        #expect(try pixels(canvas, at: sample) == before, "The preview must disappear without another click")
+        #expect(connections == 0)
+
+        var invalidDrops = [start, sourceBody]
+        if type == .anchored { invalidDrops.append(CGPoint(x: 390, y: -30)) }
+        for end in invalidDrops {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
+        }
+        #expect(connections == 0)
+
+        let end = try #require(canvas.portPoint(for: target.id, port: .left))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
+        #expect(connections == 1, "A new valid gesture must still connect exactly once")
     }
 
     @Test func editingTriggerWaitsForReleaseAndNeverEditsDuringDrag() async throws {
@@ -268,17 +307,18 @@ import Testing
     private func configuration(_ board: ClueBoard, selected: Set<UUID> = [], trigger: CardEditTrigger = .doubleClick,
         selection: @escaping (Set<UUID>) -> Void = { _ in }, move: @escaping ([UUID: MapPoint], Bool) -> Void = { _, _ in },
         connect: @escaping (UUID, ConnectionPort, UUID, ConnectionPort) -> Void = { _, _, _, _ in },
+        connectFreely: @escaping (UUID, UUID) -> Void = { _, _ in }, type: ConnectionType = .anchored,
         create: @escaping (UUID, MapPoint, CGSize) -> Void = { _, _, _ in }, edit: @escaping (UUID) -> Void = { _ in },
         resize: @escaping (UUID, Double, Double?, Bool) -> Void = { _, _, _, _ in }, cancelResize: ((UUID) -> Void)? = nil) -> MapCanvasView {
         let assets = AssetRepository(directoryURL: FileManager.default.temporaryDirectory)
         return MapCanvasView(board: board, selectedCardID: nil, selectedConnectionID: nil,
             actions: CanvasActions(selectCard: { _ in }, selectConnection: { _ in }, moveCard: { _, _, _ in }, connect: connect,
                 editCard: edit, toggleDetails: { _ in }, deleteSelection: {}, paste: { _ in }, dropFiles: { _, _, _ in },
-                viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, resizeCard: resize,
-                cancelCardResize: cancelResize, selectElements: selection,
+                viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, connectFreely: connectFreely,
+                resizeCard: resize, cancelCardResize: cancelResize, selectElements: selection,
                 moveElements: move, createLinkedCardSized: create, groupSelection: {}, ungroupSelection: {}, changeLayer: { _ in }),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
-                edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) }, newConnectionType: .anchored,
+                edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) }, newConnectionType: type,
             selectedElementIDs: selected, editTrigger: trigger)
     }
     private func surface() -> ClueCanvasScrollView { _ = NSApplication.shared; return ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800)) }

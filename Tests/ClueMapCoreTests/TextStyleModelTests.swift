@@ -39,7 +39,7 @@ struct TextStyleModelTests {
             let repository = WorkspaceRepository(directoryURL: root)
             let loaded = try #require(try await repository.load())
             var expected = legacy; expected.schemaVersion = WorkspaceDocument.currentSchemaVersion
-            #expect(loaded == expected && loaded.schemaVersion == 13)
+            #expect(loaded == expected && loaded.schemaVersion == WorkspaceDocument.currentSchemaVersion)
             #expect(loaded.boards[0].referencesTextStyle == nil && loaded.boards[0].cards[0].headerTextStyle == nil)
             #expect(loaded.boards[0].frames[0].textStyle == nil && loaded.boards[0].cards[0].content[0].textStyle == nil)
             #expect(try Data(contentsOf: file) == original)

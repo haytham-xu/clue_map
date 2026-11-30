@@ -26,12 +26,15 @@ final class AppStore: ObservableObject {
     @Published var cardEditTrigger: CardEditTrigger {
         didSet { preferences?.set(cardEditTrigger.rawValue, forKey: CardEditTrigger.preferenceKey) }
     }
+    @Published private(set) var framePreset = FramePresetSettings()
     @Published var newConnectionStyle: ConnectionStyle = .polyline
     @Published var newConnectionType: ConnectionType = .free
     @Published var isSidebarCollapsed = false
     @Published var isConnectionInspectorVisible = false
     @Published var isFrameInspectorVisible = false
     @Published var isReferencesInspectorVisible = false
+    @Published var isCardInspectorVisible = false
+    @Published var isInspectorPinned = false
     @Published var editor: EditorRequest?
     @Published var errorMessage: String?
     @Published private(set) var isReady = false
@@ -194,6 +197,31 @@ final class AppStore: ObservableObject {
         linkPreviews = LinkPreviewStore(repository: LinkPreviewRepository(
             directoryURL: directoryURL.appendingPathComponent("LinkPreviews", isDirectory: true),
             assets: assetRepository, fetcher: previewFetcher))
+        if let data = preferences?.data(forKey: FramePresetSettings.preferenceKey) {
+            do {
+                let saved = try JSONDecoder().decode(FramePresetSettings.self, from: data)
+                if saved.isValid { framePreset = saved }
+                else { errorMessage = "Saved Frame defaults are invalid. Standard defaults are being used." }
+            } catch {
+                errorMessage = "Could not read Frame defaults: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func updateFramePreset(_ update: (inout FramePresetSettings) -> Void) {
+        var updated = framePreset
+        update(&updated)
+        guard updated.isValid else {
+            errorMessage = "Frame defaults require positive finite dimensions, a nonnegative finite corner radius, valid colors, a border width from 0.5 to 12, and opacity from 0% to 100%."
+            return
+        }
+        do {
+            let data = try JSONEncoder().encode(updated)
+            preferences?.set(data, forKey: FramePresetSettings.preferenceKey)
+            framePreset = updated
+        } catch {
+            errorMessage = "Could not save Frame defaults: \(error.localizedDescription)"
+        }
     }
 
     static func defaultDirectory() -> URL {
@@ -348,6 +376,8 @@ final class AppStore: ObservableObject {
     }
 
     func selectCard(_ id: UUID?) {
+        let retainsProperties = id != nil && selectedCardID == id && isCardInspectorVisible
+        if let request = editor, request.id != id { closeFloatingEditor() }
         finishElementResize()
         endFrameEdit()
         endConnectionEdit()
@@ -356,9 +386,12 @@ final class AppStore: ObservableObject {
         selectedConnectionID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
+        isCardInspectorVisible = id != nil && (isInspectorPinned || retainsProperties)
+        if id != nil { isReferencesInspectorVisible = false }
     }
 
-    func selectConnection(_ id: UUID?) {
+    func selectConnection(_ id: UUID?, revealInspector: Bool = true) {
+        if id != nil { closeFloatingEditor() }
         finishElementResize()
         endFrameEdit(); finishReferencesEditing()
         if selectedConnectionID != id { endConnectionEdit() }
@@ -366,7 +399,8 @@ final class AppStore: ObservableObject {
         selectedElementIDs = []
         selectedCardID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false; isReferencesInspectorVisible = false
-        isConnectionInspectorVisible = id != nil
+        isCardInspectorVisible = false
+        isConnectionInspectorVisible = id != nil && (revealInspector || isInspectorPinned)
     }
 
     func clearSelection() {
@@ -382,11 +416,13 @@ final class AppStore: ObservableObject {
         selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
         isReferencesInspectorVisible = false
+        isCardInspectorVisible = false
     }
 
     func selectElements(_ ids: Set<UUID>) {
         if ids.isEmpty { clearSelection(); return }
         guard let board = currentBoard else { return }
+        if let request = editor, !ids.contains(request.id) { closeFloatingEditor() }
         finishElementResize()
         endFrameEdit(); endConnectionEdit()
         let available = Set(board.cards.map(\.id) + board.frames.map(\.id))
@@ -395,7 +431,9 @@ final class AppStore: ObservableObject {
         selectedFrameID = selectedCardID == nil ? board.frames.first { selectedElementIDs.contains($0.id) }?.id : nil
         selectedConnectionID = nil
         isConnectionInspectorVisible = false
-        isFrameInspectorVisible = false
+        isCardInspectorVisible = selectedCardID != nil && isInspectorPinned
+        isFrameInspectorVisible = selectedFrameID != nil && isInspectorPinned
+        isReferencesInspectorVisible = false
     }
 
     func moveElements(_ positions: [UUID: MapPoint], final: Bool) {
@@ -666,7 +704,10 @@ final class AppStore: ObservableObject {
             board.cards.append(card)
             board.connections.append(Connection(a: parentID, b: card.id, type: .free))
         }
+
         selectCard(card.id)
+        finishReferencesEditing()
+        isReferencesInspectorVisible = false
         let placeholder = parent.header.trimmingCharacters(in: .whitespacesAndNewlines)
         if let boardID = currentBoard?.id {
             editor = EditorRequest(id: card.id, boardID: boardID, card: card,
@@ -674,10 +715,28 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func createLinkedFrame(from parentID: UUID, at point: MapPoint, in boardID: UUID) {
+        guard !isClosing, !loadFailed, mode == .whiteboard, currentBoard?.id == boardID,
+              var frame = currentBoard?.frames.first(where: { $0.id == parentID }),
+              frame.shape != .text, frame.fillColor != nil, frame.fillOpacity > 0 else { return }
+        let revealInspector = isInspectorPinned || isCardInspectorVisible || isFrameInspectorVisible || isConnectionInspectorVisible || isReferencesInspectorVisible
+        finishReferencesEditing(); endFrameEdit(); closeFloatingEditor()
+        frame.id = UUID()
+        frame.title = ""; frame.text = ""; frame.position = point
+        guard frame.isValid else { errorMessage = "Could not create the linked Frame: invalid geometry or style."; return }
+        mutateBoard(action: "Add linked frame") { board in
+            board.frames.append(frame)
+            board.connections.append(Connection(a: parentID, b: frame.id, type: .free))
+        }
+        selectFrame(frame.id, revealInspector: revealInspector)
+    }
+
     func editCard(_ id: UUID) {
         guard !isClosing, let board = currentBoard, let card = board.cards.first(where: { $0.id == id }) else { return }
         if mode == .notes { selectNote(NoteID(boardID: board.id, cardID: id)); return }
         selectCard(id)
+        finishReferencesEditing()
+        isReferencesInspectorVisible = false
         editor = EditorRequest(id: id, boardID: board.id, card: card)
     }
 
@@ -997,7 +1056,7 @@ final class AppStore: ObservableObject {
         if standalone { manager.endUndoGrouping() }
     }
 
-    private func card(for reference: NoteID) -> ClueCard? {
+    func card(for reference: NoteID) -> ClueCard? {
         workspace.boards.first(where: { $0.id == reference.boardID })?.cards.first(where: { $0.id == reference.cardID })
     }
 
@@ -1021,8 +1080,42 @@ final class AppStore: ObservableObject {
 
     private func closeFloatingEditor() {
         guard let request = editor else { return }
-        CardDraftSession.requestSave(cardID: request.id, namespace: noteNamespace(for: request.reference))
+        if isCardInspectorVisible && selectedCardID == request.id {
+            CardDraftSession.checkpointAllOpenSessions(namespacePrefix: noteNamespace(for: request.reference))
+        } else {
+            CardDraftSession.requestSave(cardID: request.id, namespace: noteNamespace(for: request.reference))
+        }
         editor = nil
+    }
+
+    func closeCardInspector() { closeFloatingEditor() }
+
+    func closeCardPopup() { closeFloatingEditor() }
+
+    func inspectCard(_ id: UUID) {
+        guard currentBoard?.cards.contains(where: { $0.id == id }) == true else { return }
+        selectCard(id)
+        isReferencesInspectorVisible = false
+        isCardInspectorVisible = true
+    }
+
+    func closeProperties() {
+        CanvasInlineTextEditor.commitAll()
+        endFrameEdit(); endConnectionEdit(); finishReferencesEditing()
+        isCardInspectorVisible = false; isFrameInspectorVisible = false
+        isConnectionInspectorVisible = false; isReferencesInspectorVisible = false
+        isInspectorPinned = false
+    }
+
+    func togglePinnedProperties() {
+        if isInspectorPinned {
+            closeProperties()
+        } else {
+            isInspectorPinned = true
+            if let id = selectedCardID { inspectCard(id) }
+            else if let id = selectedFrameID { editFrame(id) }
+            else if let id = selectedConnectionID { editConnection(id) }
+        }
     }
 
     private func finishNavigationSession(_ original: NoteID) {
@@ -1568,40 +1661,52 @@ final class AppStore: ObservableObject {
     }
 
     func toggleReferencesInspector() {
+        closeFloatingEditor()
         endFrameEdit(); endConnectionEdit(); finishReferencesEditing()
         isReferencesInspectorVisible.toggle()
-        if isReferencesInspectorVisible { isFrameInspectorVisible = false; isConnectionInspectorVisible = false }
+        if isReferencesInspectorVisible {
+            isCardInspectorVisible = false; isFrameInspectorVisible = false; isConnectionInspectorVisible = false
+        }
     }
     func closeReferencesInspector() { finishReferencesEditing(); isReferencesInspectorVisible = false }
 
-    @discardableResult func createFrame(at point: MapPoint? = nil, shape: FrameShape = .rectangle) -> UUID? {
+    @discardableResult func createPresetFrame(at point: MapPoint? = nil) -> UUID? {
+        createFrame(at: point, shape: .roundedRectangle, preset: framePreset)
+    }
+
+    @discardableResult func createFrame(at point: MapPoint? = nil, shape: FrameShape = .rectangle, preset: FramePresetSettings? = nil) -> UUID? {
         guard !isClosing, !loadFailed, mode == .whiteboard, currentBoard != nil else { return nil }
         finishReferencesEditing(); endFrameEdit()
         let center = point ?? visibleCenter
-        let width = shape == .text ? ClueCard.defaultWidth : ClueFrame.defaultWidth
-        let height = shape == .text ? Double(MapTheme.cardHeaderHeight) : ClueFrame.defaultHeight
+        let width = preset?.width ?? (shape == .text ? ClueCard.defaultWidth : ClueFrame.defaultWidth)
+        let height = preset?.height ?? (shape == .text ? Double(MapTheme.cardHeaderHeight) : ClueFrame.defaultHeight)
         let frame = ClueFrame(title: "",
             position: MapPoint(x: center.x - width / 2, y: center.y - height / 2),
-            width: width, height: height, shape: shape, text: shape == .text ? "Text" : "")
+            width: width, height: height, appearance: preset?.appearance ?? ClueFrame.defaultAppearance,
+            shape: shape, text: shape == .text ? "Text" : "",
+            fillColor: preset.map { $0.filled ? $0.fillColor : nil } ?? nil,
+            fillOpacity: preset?.fillOpacity ?? 0.15, cornerRadius: preset?.cornerRadius ?? 18)
         mutateBoard(action: "Add frame") { $0.frames.append(frame) }
         selectFrame(frame.id)
         return frame.id
     }
 
-    func selectFrame(_ id: UUID?) {
+    func selectFrame(_ id: UUID?, revealInspector: Bool = true) {
+        if id != nil { closeFloatingEditor() }
         finishElementResize()
         endConnectionEdit(); endFrameEdit(); finishReferencesEditing()
         selectedFrameID = id; selectedCardID = nil; selectedConnectionID = nil
         selectedElementIDs = id.map { currentBoard?.expandedSelection([$0]) ?? [$0] } ?? []
         isConnectionInspectorVisible = false; isReferencesInspectorVisible = false
-        isFrameInspectorVisible = id != nil && currentFrame?.shape != .text
+        isCardInspectorVisible = false
+        isFrameInspectorVisible = id != nil && (revealInspector || isInspectorPinned)
     }
     func editFrame(_ id: UUID) {
         guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }
         selectFrame(id); isFrameInspectorVisible = true
     }
     func saveFrameText(_ id: UUID, text: String, in boardID: UUID) {
-        guard !isClosing, workspace.boards.first(where: { $0.id == boardID })?.frames.contains(where: { $0.id == id && $0.shape == .text }) == true else { return }
+        guard !isClosing, workspace.boards.first(where: { $0.id == boardID })?.frames.contains(where: { $0.id == id && ($0.shape == .text || $0.fillColor != nil) }) == true else { return }
         endFrameEdit()
         mutateBoard(id: boardID, action: "Edit text") { board in
             if let index = board.frames.firstIndex(where: { $0.id == id }) { board.frames[index].text = text }
@@ -1630,9 +1735,10 @@ final class AppStore: ObservableObject {
     func updateFrame(_ id: UUID, coalescing: Bool = false, _ change: (inout ClueFrame) -> Void) {
         guard !isClosing, let board = currentBoard, let index = board.frames.firstIndex(where: { $0.id == id }) else { return }
         var frame = board.frames[index]; change(&frame)
-        guard frame.width.isFinite, frame.width > 0, frame.height.isFinite, frame.height > 0,
-              frame.position.x.isFinite, frame.position.y.isFinite, frame.appearance.isValid,
-              frame.titleTextStyle?.isValid ?? true, frame.textStyle?.isValid ?? true else { return }
+        guard frame.isValid else {
+            errorMessage = "Frame properties require positive finite dimensions, a nonnegative finite corner radius, and valid colors, opacity and typography."
+            return
+        }
         if coalescing { beginFrameEdit(id) } else { endFrameEdit() }
         mutateBoard(id: board.id, action: "Edit frame", undoable: !coalescing) { $0.frames[index] = frame }
         if coalescing && !frameGestureActive {

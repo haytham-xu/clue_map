@@ -79,6 +79,7 @@ import Testing
         surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: interior, surface: surface, window: window))
         #expect(captured?.0 == nil, "Only a frame's border/ports participate in connection drops")
         let border = try #require(surface.canvas.portPoint(for: second.id, port: .left))
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
         surface.canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: border, surface: surface, window: window))
         surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: border, surface: surface, window: window))
         #expect(captured?.0 == first.id && captured?.1 == second.id)
@@ -174,6 +175,79 @@ import Testing
         let updated = try #require(surface.canvas.connectionPath(for: edge.id))
         #expect(updated.points.first == surface.canvas.portPoint(for: frame.id, port: .right))
         #expect(updated.points.last == surface.canvas.portPoint(for: card.id, port: .left))
+    }
+
+    @Test func filledFramesExposeFourGhostsWithCapturedDirectionalGeometry() async throws {
+        let frame = ClueFrame(position: MapPoint(x: -60, y: -30), width: 120, height: 60,
+                              shape: .roundedRectangle, fillColor: .accent, fillOpacity: 1, cornerRadius: 5)
+        let board = ClueBoard(name: "Four directions", frames: [frame])
+        let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1100, height: 800))
+        let window = makeWindow(surface); defer { window.close() }
+        var creations: [(UUID, MapPoint)] = []
+        var config = configuration(board)
+        config.actions.createLinkedFrame = { creations.append(($0, $1)) }
+        surface.apply(config); try await settle(surface)
+        let canvas = surface.canvas
+        let center = CGPoint.zero
+        let ghosts = canvas.linkedFrameGhostRects(for: frame.id)
+        #expect(ghosts.count == 4)
+        for port in ConnectionPort.allCases {
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: center, surface: surface, window: window))
+            #expect(canvas.hoveredNodeID == frame.id && canvas.selectedElementIDs.isEmpty)
+            let rectangle = try #require(ghosts.first { $0.side == port }?.rectangle)
+            #expect(rectangle.size == CGSize(width: 120, height: 60))
+            let point = CGPoint(x: rectangle.midX, y: rectangle.midY)
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: point.x / 2, y: point.y / 2), surface: surface, window: window))
+            #expect(canvas.hoveredNodeID == frame.id)
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: point, surface: surface, window: window))
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window))
+            #expect(creations.last?.0 == frame.id && creations.last?.1 == MapPoint(x: rectangle.minX, y: rectangle.minY))
+        }
+        #expect(creations.count == 4)
+        let right = try #require(ghosts.first { $0.side == .right }?.rectangle)
+        let point = CGPoint(x: right.midX, y: right.midY)
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: center, surface: surface, window: window))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: CGPoint(x: point.x + 30, y: point.y), surface: surface, window: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window))
+        #expect(creations.count == 4, "A drag out and back is not a ghost click")
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: center, surface: surface, window: window))
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window))
+        var other = config
+        other.board = ClueBoard(name: "Another Board", frames: [frame])
+        surface.apply(other)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window))
+        #expect(creations.count == 4, "A stale mouseUp cannot create in another Board")
+        var hollow = frame; hollow.fillColor = nil
+        surface.apply(configuration(ClueBoard(name: "Hollow", frames: [hollow])))
+        #expect(canvas.linkedFrameGhostRects(for: frame.id).isEmpty)
+    }
+
+    @Test func changingCornerRadiusUpdatesPixelsHitTestingAndFreeEndpoints() async throws {
+        var frame = ClueFrame(position: MapPoint(x: -60, y: -30), width: 120, height: 60,
+                             shape: .roundedRectangle, fillColor: .accent, fillOpacity: 1, cornerRadius: 0)
+        let target = ClueFrame(position: MapPoint(x: 340, y: 170), width: 120, height: 60)
+        let edge = Connection(a: frame.id, b: target.id, type: .free)
+        var board = ClueBoard(name: "Live corners", connections: [edge], frames: [frame, target])
+        let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1100, height: 800))
+        let window = makeWindow(surface); defer { window.close() }
+        surface.apply(configuration(board)); try await readyPath(edge.id, surface: surface)
+        let before = try #require(surface.canvas.connectionPath(for: edge.id))
+        let corner = CGPoint(x: -59.9, y: -29.9)
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: corner, surface: surface, window: window))
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: corner, surface: surface, window: window))
+        #expect(surface.canvas.selectedElementIDs == [frame.id])
+        surface.apply(configuration(board)); try await settle(surface)
+        let oldPixels = try pixels(in: surface.canvas, around: surface.worldToView(corner))
+        frame.cornerRadius = 30; board.frames[0] = frame
+        surface.apply(configuration(board)); try await settle(surface)
+        let after = try #require(surface.canvas.connectionPath(for: edge.id))
+        #expect(before.points.first != after.points.first)
+        #expect(try pixels(in: surface.canvas, around: surface.worldToView(corner)) != oldPixels)
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: corner, surface: surface, window: window))
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: corner, surface: surface, window: window))
+        #expect(surface.canvas.selectedElementIDs.isEmpty)
     }
 
     private func configuration(_ board: ClueBoard, selectedCard: UUID? = nil, selectedFrame: UUID? = nil,

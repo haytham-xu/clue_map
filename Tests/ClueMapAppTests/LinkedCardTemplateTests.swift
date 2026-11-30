@@ -92,7 +92,7 @@ import Testing
         try await withStore(parent: parent) { store in
             let owner = try #require(store.currentBoard?.id)
             let text = try #require(store.createFrame(shape: .text))
-            #expect(!store.isFrameInspectorVisible)
+            #expect(store.isFrameInspectorVisible)
             store.createBoard(name: "Destination")
             store.saveFrameText(text, text: "Committed on source", in: owner)
             #expect(store.workspace.boards.first { $0.id == owner }?.frames.first?.text == "Committed on source")

@@ -38,12 +38,10 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         self.finished = finished
         super.init(frame: .zero)
         borderType = .noBorder
-        drawsBackground = true; backgroundColor = .controlBackgroundColor
+        drawsBackground = false
+        contentView.drawsBackground = false
         hasVerticalScroller = true; autohidesScrollers = true
         hasHorizontalScroller = false
-        wantsLayer = true
-        layer?.cornerRadius = 5; layer?.borderWidth = 1
-        layer?.borderColor = NSColor.controlAccentColor.cgColor
         textView.isRichText = false; textView.isEditable = true; textView.isSelectable = true
         textView.allowsUndo = true; textView.drawsBackground = false
         textView.isVerticallyResizable = true; textView.isHorizontallyResizable = false

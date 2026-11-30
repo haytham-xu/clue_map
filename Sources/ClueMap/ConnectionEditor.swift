@@ -10,8 +10,10 @@ struct ConnectionInspector: View {
             HStack {
                 Text("Connection").font(.system(size: 15, weight: .semibold))
                 Spacer()
-                PanelIconButton(symbol: "xmark", label: "Close connection inspector", identifier: "clue-map-inspector-close",
-                                action: store.closeConnectionInspector).frame(width: 24, height: 24)
+                if !store.isInspectorPinned {
+                    PanelIconButton(symbol: "xmark", label: "Close connection inspector", identifier: "clue-map-inspector-close",
+                                    action: store.closeConnectionInspector).frame(width: 24, height: 24)
+                }
             }.padding(18)
             Divider()
             if let connection = store.currentConnection {

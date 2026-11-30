@@ -356,6 +356,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var text: String
     public var fillColor: ConnectionColor?
     public var fillOpacity: Double
+    public var cornerRadius: Double
     public var titlePosition: FrameTitlePosition
     public var titlePlacement: FrameTitlePlacement
     public var titleTextStyle: TextStyle?
@@ -367,7 +368,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
                 shape: FrameShape = .rectangle, text: String = "",
                 fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15,
                 titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside,
-                titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil) {
+                titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil, cornerRadius: Double = 18) {
         self.id = id
         self.title = title
         self.position = position
@@ -378,6 +379,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         self.text = text
         self.fillColor = fillColor
         self.fillOpacity = fillOpacity
+        self.cornerRadius = cornerRadius
         self.titlePosition = titlePosition
         self.titlePlacement = titlePlacement
         self.titleTextStyle = titleTextStyle
@@ -387,6 +389,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity, titlePosition, titlePlacement
         case titleTextStyle, textStyle
+        case cornerRadius
     }
 
     public init(from decoder: Decoder) throws {
@@ -401,6 +404,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         text = try values.decodeIfPresent(String.self, forKey: .text) ?? ""
         fillColor = try values.decodeIfPresent(ConnectionColor.self, forKey: .fillColor)
         fillOpacity = try values.decodeIfPresent(Double.self, forKey: .fillOpacity) ?? 0.15
+        cornerRadius = try values.decodeIfPresent(Double.self, forKey: .cornerRadius) ?? 18
         titlePosition = try values.decodeIfPresent(FrameTitlePosition.self, forKey: .titlePosition) ?? .topLeft
         titlePlacement = try values.decodeIfPresent(FrameTitlePlacement.self, forKey: .titlePlacement) ?? .outside
         titleTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .titleTextStyle)
@@ -411,6 +415,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         position.x.isFinite && position.y.isFinite && width.isFinite && width > 0
             && height.isFinite && height > 0 && appearance.isValid
             && (fillColor?.isValid ?? true) && fillOpacity.isFinite && (0...1).contains(fillOpacity)
+            && cornerRadius.isFinite && cornerRadius >= 0
             && (titleTextStyle?.isValid ?? true) && (textStyle?.isValid ?? true)
     }
 }
@@ -596,7 +601,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 13
+    public static let currentSchemaVersion = 14
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?
