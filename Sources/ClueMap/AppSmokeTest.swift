@@ -332,7 +332,14 @@ enum AppSmokeTest {
             checks["template_frame_title_updates_bottom_right_inside_live"] = store.currentFrame?.titlePosition == .bottomRight && store.currentFrame?.titlePlacement == .inside
                 && insideFrame.contains(insideTitle) && insideTitle.midX > insideFrame.midX && insideTitle.midY > insideFrame.midY
             try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-title-inspector.png"), window: window)
-            store.closeFrameInspector(); await settle()
+            let frameName = try require(nativeViews(NSTextField.self, in: root).first { $0.identifier?.rawValue == "clue-map-frame-title" }, "No native Frame name field")
+            frameName.stringValue = "Completed outside the Frame"
+            frameName.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: frameName))
+            let outsideFrame = CGPoint(x: insideFrame.maxX + 24, y: insideFrame.minY - 24)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: outsideFrame, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: outsideFrame, viewport: viewport, window: window)); await settle()
+            checks["template_outside_frame_click_completes_properties_and_focus"] = store.selectedElementIDs.isEmpty && store.selectedFrameID == nil && !store.isFrameInspectorVisible
+                && store.currentBoard?.frames.first { $0.id == newFrame.id }?.title == "Completed outside the Frame"
             checks["template_reference_action_opens_inspector"] = pressAccessibleButton(in: root, label: "References")
             await settle()
             findButton(in: root, identifier: "clue-map-inspector-toggle")?.performClick(nil); await settle()
@@ -354,6 +361,7 @@ enum AppSmokeTest {
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: outside, viewport: viewport, window: window)); await settle()
             checks["template_outside_click_commits_inline_text"] = store.currentBoard?.frames.first { $0.id == annotationID }?.text == "Edited directly on the canvas"
                 && canvas.editingTextFrameID == nil
+            checks["template_outside_text_click_clears_selection"] = store.selectedElementIDs.isEmpty && store.selectedFrameID == nil
             let textBoardID = try require(store.currentBoard?.id, "No annotation Board")
             canvas.mouseDown(with: try mouse(.leftMouseDown, at: textPoint, viewport: viewport, window: window))
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: textPoint, viewport: viewport, window: window)); await settle()
@@ -430,6 +438,31 @@ enum AppSmokeTest {
             store.redo(); await settle()
             checks["template_multi_selection_resize_redoes_together"] = abs((store.currentBoard?.cards.first?.width ?? 0) - 216) < 1
                 && abs((store.currentBoard?.frames.first?.width ?? 0) - 192) < 1
+            let gap = CGPoint(x: 80, y: 0)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: gap, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: gap, viewport: viewport, window: window)); await settle()
+            checks["template_inside_multi_selection_gap_retains_focus"] = store.selectedElementIDs == [first, second, frame]
+            let selected = try require(canvas.selectionResizeBounds, "No selected bounds after Redo")
+            let outsideSelection = CGPoint(x: selected.maxX + 24, y: selected.minY - 24)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: outsideSelection, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: outsideSelection, viewport: viewport, window: window)); await settle()
+            checks["template_outside_multi_selection_click_clears_focus"] = store.selectedElementIDs.isEmpty && canvas.selectionResizeHandle == nil
+            store.selectFrame(frame); await settle()
+            let frameBounds = try require(canvas.frameBounds[frame], "No hollow Frame")
+            let interior = CGPoint(x: frameBounds.midX, y: frameBounds.midY)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: interior, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: interior, viewport: viewport, window: window)); await settle()
+            checks["template_inside_hollow_frame_retains_focus"] = store.selectedFrameID == frame && store.isFrameInspectorVisible
+            var cardWithDetails = try require(store.currentBoard?.cards.first { $0.id == first }, "No native-control Card")
+            cardWithDetails.details = [ContentBlock(kind: .text, text: "More evidence")]
+            store.saveCard(cardWithDetails); await settle()
+            let detailsControl = try require(findButton(in: canvas, identifier: "clue-map-disclosure-" + first.uuidString), "No native Details control")
+            let detailsCenter = canvas.viewToWorld(detailsControl.convert(CGPoint(x: detailsControl.bounds.midX, y: detailsControl.bounds.midY), to: canvas))
+            NSApp.postEvent(try mouse(.leftMouseDown, at: detailsCenter, viewport: viewport, window: window), atStart: false)
+            NSApp.postEvent(try mouse(.leftMouseUp, at: detailsCenter, viewport: viewport, window: window), atStart: false)
+            await settle()
+            checks["template_other_card_native_details_control_clears_old_focus"] = store.selectedElementIDs.isEmpty && !store.isFrameInspectorVisible
+                && store.currentBoard?.cards.first { $0.id == first }?.isDetailsExpanded == true
             await store.flush()
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
@@ -1444,6 +1477,7 @@ enum AppSmokeTest {
         NSApp.postEvent(try mouse(.leftMouseUp, at: outside, viewport: canvasView, window: window), atStart: false)
         await settle()
         checks["outside_click_closes_and_saves_card"] = store.editor == nil && store.currentBoard?.cards.first?.header == "Saved by outside click"
+        checks["outside_click_completes_card_selection"] = store.selectedElementIDs.isEmpty && store.selectedCardID == nil
         try JSONSerialization.data(withJSONObject: ["closed": store.editor == nil,
             "savedTitle": store.currentBoard?.cards.first?.header ?? ""], options: [.prettyPrinted])
             .write(to: reportURL.appendingPathComponent("outside-click-state.json"))

@@ -153,6 +153,7 @@ final class ClueCanvasDocumentView: NSView {
     var editingTextFrameID: UUID? { inlineTextSession?.id }
     private var inlineTextMonitor: Any?
     private var inlineTextFocusMonitor: NSObjectProtocol?
+    private var selectionFocusMonitor: Any?
     private struct ElementDrag {
         let pointer: CGPoint
         let positions: [UUID: MapPoint]
@@ -302,8 +303,15 @@ final class ClueCanvasDocumentView: NSView {
         super.viewDidMoveToWindow()
         window?.acceptsMouseMovedEvents = true
         if window == nil {
+            if let monitor = selectionFocusMonitor { NSEvent.removeMonitor(monitor) }
+            selectionFocusMonitor = nil
             finishEditingTextFrame(save: true)
             finishSelectionResize(save: false)
+        } else if selectionFocusMonitor == nil {
+            selectionFocusMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                self?.handleNativeControlMouseDown(event)
+                return event
+            }
         }
     }
     override func updateTrackingAreas() {
@@ -755,6 +763,52 @@ final class ClueCanvasDocumentView: NSView {
             actions?.selectCard(selectedCardID); actions?.selectFrame(selectedFrameID); actions?.selectConnection(nil)
         }
         invalidateCanvas()
+    }
+
+    func selectionContains(_ point: CGPoint) -> Bool {
+        if selectedElementIDs.count > 1 {
+            let rectangles = selectedElementIDs.compactMap { id -> CGRect? in
+                guard var rectangle = nodeBounds[id] else { return nil }
+                if let details = detailsBounds[id] { rectangle = rectangle.union(details) }
+                if let title = frameTitleBounds(for: id) { rectangle = rectangle.union(title) }
+                return rectangle
+            }
+            if let first = rectangles.first, rectangles.dropFirst().reduce(first, { $0.union($1) }).contains(point) { return true }
+        } else if let id = selectedElementIDs.first {
+            if cardBounds[id]?.contains(point) == true || detailsBounds[id]?.contains(point) == true { return true }
+            if let frame = board?.frames.first(where: { $0.id == id }), let rectangle = frameBounds[id] {
+                if frameContains(id, point: point) || framePath(frame, rectangle: rectangle, renderScale: 1).contains(point) { return true }
+            }
+        }
+        return selectedConnectionID.map { connection(at: point) == $0 } ?? false
+    }
+
+    private func finishSelectionFocus() {
+        finishEditingTextFrame(save: true)
+        hoveredCardID = nil
+        cancelConnection()
+        setSelection([])
+    }
+
+    /// Native Card controls can receive the click without canvas mouseDown.
+    /// Complete the previous target before dispatching to another Card's control.
+    func handleNativeControlMouseDown(_ event: NSEvent) {
+        guard let window, event.window === window, !spacePressed, sourceCardID == nil,
+              selectionResizeDrag == nil, elementDrag == nil, frameDrag == nil, resizeDrag == nil, routeDrag == nil,
+              !selectedElementIDs.isEmpty || selectedConnectionID != nil else { return }
+        let local = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(local) else { return }
+        let point = viewToWorld(local)
+        guard !selectionResizeHandle(at: point), resizeHandle(at: point) == nil,
+              frameResizeHandle(at: point) == nil, routeHandle(at: point) == nil, port(at: point) == nil else { return }
+        if let id = hoveredCardID, linkedCardGhostRect(for: id)?.contains(point) == true { return }
+        if let id = node(at: point), selectedElementIDs.contains(id) { return }
+        if node(at: point) == nil, selectionContains(point) { return }
+        var target = hitTest(convert(local, to: superview))
+        while let view = target, view !== self {
+            if view is NSControl || view is NSTextView || view is AVPlayerView { finishSelectionFocus(); return }
+            target = view.superview
+        }
     }
 
     func linkedCardGhostRect(for id: UUID) -> CGRect? {
@@ -1756,7 +1810,11 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if selectionResizeDrag != nil { finishSelectionResize(save: false) }
+        if selectionResizeDrag != nil { finishSelectionResize(save: true) }
+        if elementDrag?.didMove == true || frameDrag?.didMove == true || resizeDrag?.didMove == true || routeDrag != nil {
+            mouseUp(with: event)
+        }
+        elementDrag = nil; frameDrag = nil; resizeDrag = nil
         if let editor = textFrameEditor {
             if editor.bounds.contains(editor.convert(event.locationInWindow, from: nil)) { editor.textView.mouseDown(with: event); return }
             finishEditingTextFrame(save: true)
@@ -1928,7 +1986,12 @@ final class ClueCanvasDocumentView: NSView {
             return
         }
         if elementDrag != nil { finishElementDrag(event); return }
-        if marqueeDrag != nil { marqueeDrag = nil; invalidateCanvas(); return }
+        if let drag = marqueeDrag {
+            marqueeDrag = nil
+            let point = viewToWorld(convert(event.locationInWindow, from: nil))
+            if !drag.didMove, !selectionContains(point) { finishSelectionFocus() }
+            invalidateCanvas(); return
+        }
         if let drag = frameDrag {
             if drag.didMove, let rectangle = frameBounds[drag.id] {
                 if drag.axis != nil { actions?.resizeFrame(drag.id, Double(rectangle.width), Double(rectangle.height), true) }

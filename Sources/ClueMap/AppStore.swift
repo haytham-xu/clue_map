@@ -356,6 +356,9 @@ final class AppStore: ObservableObject {
     }
 
     func clearSelection() {
+        CanvasInlineTextEditor.commitAll()
+        closeFloatingEditor()
+        finishReferencesEditing()
         finishElementResize()
         endFrameEdit()
         endConnectionEdit()
@@ -364,9 +367,11 @@ final class AppStore: ObservableObject {
         selectedConnectionID = nil
         selectedFrameID = nil; isFrameInspectorVisible = false
         isConnectionInspectorVisible = false
+        isReferencesInspectorVisible = false
     }
 
     func selectElements(_ ids: Set<UUID>) {
+        if ids.isEmpty { clearSelection(); return }
         guard let board = currentBoard else { return }
         finishElementResize()
         endFrameEdit(); endConnectionEdit()
