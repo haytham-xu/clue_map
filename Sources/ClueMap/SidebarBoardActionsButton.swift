@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SidebarBoardActionsButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let boardName: String
     let identifier: String
     let rename: () -> Void
@@ -14,7 +15,7 @@ struct SidebarBoardActionsButton: NSViewRepresentable {
         button.isBordered = false
         let menu = NSMenu()
         for (title, action) in [("Rename", #selector(Coordinator.renameBoard)), ("References", #selector(Coordinator.openReferences))] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            let item = NSMenuItem(title: L10n.text(title), action: action, keyEquivalent: "")
             item.target = context.coordinator; menu.addItem(item)
         }
         button.menu = menu
@@ -23,10 +24,12 @@ struct SidebarBoardActionsButton: NSViewRepresentable {
     }
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.rename = rename; context.coordinator.showReferences = showReferences
+        button.menu?.items.first?.title = L10n.text("Rename")
+        button.menu?.items.last?.title = L10n.text("References")
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
         button.setAccessibilityIdentifier(identifier)
-        button.setAccessibilityLabel("Board actions for " + boardName)
-        button.toolTip = "Board actions"
+        button.setAccessibilityLabel(L10n.format("Board actions for %@", boardName))
+        button.toolTip = L10n.text("Board actions")
     }
     @MainActor final class Coordinator: NSObject {
         var rename: () -> Void

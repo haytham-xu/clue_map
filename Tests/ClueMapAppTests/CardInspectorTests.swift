@@ -5,6 +5,27 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct CardInspectorTests {
+    @Test func pastedCardMatchesNativeShellAndExpandedDetailsDimensions() async throws {
+        try await fixture { store, host, window, board, surface in
+            var card = board.cards[0]
+            card.width = 257; card.height = 320; card.automaticallySizesWidth = false
+            card.details = [ContentBlock(kind: .text, text: "Expanded details")]; card.isDetailsExpanded = true
+            store.saveCard(card)
+            store.resizeCard(card.id, width: 257, height: 320, final: true)
+            store.toggleDetails(card.id); store.selectCard(card.id)
+            try await settle(host)
+            let shell = try #require(surface.canvas.cardBounds[card.id])
+            let full = try #require(surface.canvas.fullCardBounds[card.id])
+            let clipboard = NSPasteboard.withUniqueName(); defer { clipboard.releaseGlobally() }
+            store.copySelection(to: clipboard)
+            store.paste(at: MapPoint(x: -500, y: 180), from: clipboard)
+            try await settle(host)
+            let pastedID = try #require(store.selectedCardID)
+            #expect(pastedID != card.id)
+            #expect(surface.canvas.cardBounds[pastedID]?.size == shell.size)
+            #expect(surface.canvas.fullCardBounds[pastedID]?.size == full.size)
+        }
+    }
     @Test func allCanvasEditorsUseOneWidthAndKeepTheCameraCenter() async throws {
         try await fixture { store, host, window, board, surface in
             let originalWidth = surface.bounds.width
@@ -65,6 +86,9 @@ import Testing
             let pixelBounds = CGRect(origin: surface.worldToView(originalBounds.origin), size: originalBounds.size)
             let originalPixels = try pixels(surface.canvas, in: pixelBounds)
             let sizeID = "clue-map-header-font-" + card.id.uuidString + "-size"
+            #expect(!views(NSTextField.self, in: popupRoot).contains { $0.identifier?.rawValue == sizeID })
+            #expect(pressAccessibleButton(in: popupRoot, label: "Font"))
+            try await settle(host)
             let size = try #require(views(NSTextField.self, in: popupRoot).first { $0.identifier?.rawValue == sizeID })
             #expect(popup.makeFirstResponder(size))
             size.stringValue = "48"
@@ -78,6 +102,11 @@ import Testing
             #expect(store.card(for: reference)?.position == card.position && store.card(for: reference)?.width == card.width)
             #expect(store.card(for: reference)?.isDetailsExpanded == card.isDetailsExpanded)
 
+            let blockDisclosure = try #require(views(NSButton.self, in: popupRoot).first {
+                $0.identifier?.rawValue == "clue-map-block-font-disclosure-" + card.content[0].id.uuidString
+            })
+            NSApp.sendAction(blockDisclosure.action!, to: blockDisclosure.target, from: blockDisclosure)
+            try await settle(host)
             let bodySize = try #require(views(NSTextField.self, in: popupRoot).first {
                 $0.identifier?.rawValue == "clue-map-block-font-" + card.content[0].id.uuidString + "-size"
             })
@@ -246,6 +275,52 @@ import Testing
         }
     }
 
+    @Test(arguments: ConnectionPort.allCases)
+    func cardGhostsCreateLinkedSiblingsWithoutChangingCamera(side: ConnectionPort) async throws {
+        try await fixture { store, host, window, board, surface in
+            let parent = board.cards[1]
+            for inspectorOpen in [false, true] {
+                if inspectorOpen { store.inspectCard(parent.id) } else { store.closeProperties() }
+                try await settle(host)
+                surface.setZoom(0.65)
+                let viewport = surface.cameraViewport
+                let bounds = try #require(surface.canvas.cardBounds[parent.id])
+                let pixel = surface.worldToView(bounds.origin)
+                surface.canvas.mouseMoved(with: try #require(NSEvent.mouseEvent(with: .mouseMoved,
+                    location: surface.canvas.convert(surface.worldToView(CGPoint(x: bounds.midX, y: bounds.midY)), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: 0, pressure: 0)))
+                let ghost = try #require(surface.canvas.linkedCardGhostRects(for: parent.id).first { $0.side == side })
+                try click(CGPoint(x: ghost.rectangle.midX, y: ghost.rectangle.midY), surface: surface, window: window)
+                try await settle(host)
+                #expect(store.currentBoard?.cards.count == board.cards.count + 1)
+                let child = try #require(store.currentBoard?.cards.last)
+                #expect(child.position == MapPoint(x: ghost.rectangle.minX, y: ghost.rectangle.minY))
+                #expect(child.header.isEmpty && child.width == ghost.rectangle.width && child.height == ghost.rectangle.height && !child.automaticallySizesWidth)
+                #expect(!child.isNote && child.content.isEmpty && child.details.isEmpty)
+                #expect(store.editor?.id == child.id && store.isCardInspectorVisible == inspectorOpen)
+                #expect(surface.cameraViewport == viewport && surface.worldToView(bounds.origin) == pixel)
+                #expect(surface.canvas.hoveredNodeID == parent.id)
+                store.closeCardPopup()
+                try await settle(host)
+                let siblings = surface.canvas.linkedCardGhostRects(for: parent.id).filter { $0.side == side }
+                #expect(siblings.count == 2)
+                let childBounds = try #require(surface.canvas.cardBounds[child.id])
+                #expect(siblings.allSatisfy { !$0.rectangle.intersects(childBounds) })
+                let next = try #require(siblings.first)
+                try click(CGPoint(x: next.rectangle.midX, y: next.rectangle.midY), surface: surface, window: window)
+                try await settle(host)
+                #expect(store.currentBoard?.connections.suffix(2).allSatisfy { $0.a == parent.id && $0.type == .free } == true)
+                #expect(surface.cameraViewport == viewport && surface.worldToView(bounds.origin) == pixel)
+                store.closeCardPopup()
+                try await settle(host)
+                store.undo(); store.undo()
+                try await settle(host)
+                #expect(store.currentBoard?.cards == board.cards && store.currentBoard?.connections == board.connections)
+            }
+        }
+    }
+
     @Test func filledFramesEditInlineAndTemporaryPropertiesDismissOutside() async throws {
         try await fixture { store, host, window, board, surface in
             let id = try #require(store.createPresetFrame(at: MapPoint(x: -80, y: 180)))
@@ -369,5 +444,29 @@ import Testing
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: rectangle))
         view.cacheDisplay(in: rectangle, to: bitmap)
         return try #require(bitmap.representation(using: .png, properties: [:]))
+    }
+
+    private func pressAccessibleButton(in view: NSView, label: String) -> Bool {
+        if let button = views(NSButton.self, in: view).first(where: { $0.title == label || $0.accessibilityLabel() == label }) {
+            // Avoid NSButton's tracking loop inside Swift Testing's async main
+            // queue drain. The app smoke exercises the actual native click.
+            guard let action = button.action else { return false }
+            return NSApp.sendAction(action, to: button.target, from: button)
+        }
+        let labelSelector = NSSelectorFromString("accessibilityLabel")
+        let childrenSelector = NSSelectorFromString("accessibilityChildren")
+        let pressSelector = NSSelectorFromString("accessibilityPerformPress")
+        func visit(_ object: NSObject, depth: Int) -> Bool {
+            guard depth < 24 else { return false }
+            if object.responds(to: labelSelector), object.perform(labelSelector)?.takeUnretainedValue() as? String == label,
+               object.responds(to: pressSelector) {
+                _ = object.perform(pressSelector); return true
+            }
+            if object.responds(to: childrenSelector), let children = object.perform(childrenSelector)?.takeUnretainedValue() as? [NSObject] {
+                for child in children { if visit(child, depth: depth + 1) { return true } }
+            }
+            return false
+        }
+        return visit(view, depth: 0)
     }
 }

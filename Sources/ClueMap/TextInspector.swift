@@ -3,6 +3,7 @@ import ClueMapCore
 import SwiftUI
 
 struct TextInspector: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
     let textID: UUID
     let boardID: UUID
@@ -14,10 +15,10 @@ struct TextInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Text").font(.system(size: 15, weight: .semibold))
+                Text(L10n.text("Text")).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if !store.isInspectorPinned {
-                    PanelIconButton(symbol: "xmark", label: "Close text inspector",
+                    PanelIconButton(symbol: "xmark", label: L10n.text("Close text inspector"),
                     identifier: "clue-map-text-close") {
                         if ownsSelection { store.closeFrameInspector() }
                     }
@@ -30,13 +31,15 @@ struct TextInspector: View {
                     VStack(alignment: .leading, spacing: 20) {
                         GrowingNoteTextEditor(text: binding(\.text, fallback: text.text),
                             identifier: "clue-map-text-content-" + textID.uuidString,
-                            textStyle: text.textStyle, defaultFontSize: 16, accessibilityLabel: "Text content")
+                            textStyle: text.textStyle, defaultFontSize: 16, accessibilityLabel: L10n.text("Text content"))
                             .frame(minHeight: 100).fixedSize(horizontal: false, vertical: true)
                             .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-                        TextStyleControls(title: "Text font", style: binding(\.textStyle, fallback: text.textStyle),
+                        TextStyleControls(title: L10n.text("Text font"), style: binding(\.textStyle, fallback: text.textStyle),
                             defaultSize: 16, identifierPrefix: "clue-map-text-font")
+                        FrameTextAlignmentControls(horizontal: binding(\.textHorizontalAlignment, fallback: text.textHorizontalAlignment),
+                            vertical: binding(\.textVerticalAlignment, fallback: text.textVerticalAlignment))
                         Divider()
-                        Text("Layout").font(.system(size: 12, weight: .semibold))
+                        Text(L10n.text("Layout")).font(.system(size: 12, weight: .semibold))
                         Grid(horizontalSpacing: 12, verticalSpacing: 10) {
                             GridRow {
                                 number("X", keyPath: \.position.x, fallback: text.position.x)
@@ -48,13 +51,13 @@ struct TextInspector: View {
                             }
                         }
                         Divider()
-                        Menu("Arrange") {
+                        Menu(L10n.text("Arrange")) {
                             ForEach(CanvasLayerAction.allCases, id: \.self) { action in
                                 Button(action.displayName) { if ownsSelection { store.changeLayer(action) } }
                             }
                         }.accessibilityIdentifier("clue-map-text-arrange")
                         Button(role: .destructive) { if ownsSelection { store.deleteSelection() } } label: {
-                            Label("Delete text", systemImage: "trash")
+                            Label(L10n.text("Delete text"), systemImage: "trash")
                         }.buttonStyle(.borderless)
                     }.padding(18)
                 }
@@ -73,9 +76,9 @@ struct TextInspector: View {
 
     private func number(_ title: String, keyPath: WritableKeyPath<ClueFrame, Double>, fallback: Double) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.system(size: 10)).foregroundStyle(.secondary)
+            Text(L10n.text(title)).font(.system(size: 10)).foregroundStyle(.secondary)
             TextField(title, value: binding(keyPath, fallback: fallback), format: .number.precision(.fractionLength(0...2)))
-                .textFieldStyle(.roundedBorder).accessibilityLabel("Text " + title)
+                .textFieldStyle(.roundedBorder).accessibilityLabel(L10n.text("Text ") + title)
         }
     }
 

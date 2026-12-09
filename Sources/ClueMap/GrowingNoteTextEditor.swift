@@ -5,6 +5,7 @@ import SwiftUI
 /// The note page owns scrolling; this plain text view grows with its content.
 /// Stable native identity keeps text selection, IME composition and undo intact.
 struct GrowingNoteTextEditor: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var text: String
     let identifier: String
     var requestsFocus = false
@@ -121,7 +122,7 @@ struct GrowingNoteTextEditor: NSViewRepresentable {
                 textContainer.containerSize = NSSize(width: containerWidth, height: CGFloat.greatestFiniteMagnitude)
             }
             layoutManager.ensureLayout(for: textContainer)
-            let height = max(75, ceil(layoutManager.usedRect(for: textContainer).height + textContainerInset.height * 2 + 3))
+            let height = max(75, ceil(max(layoutManager.usedRect(for: textContainer).maxY, layoutManager.extraLineFragmentRect.maxY) + textContainerInset.height * 2 + 3))
             // SwiftUI probes several widths while resolving a split. A probe
             // must not leave the visible text laid out for a rejected width.
             if bounds.width > 1, abs(bounds.width - width) > 0.5 {

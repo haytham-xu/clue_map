@@ -192,6 +192,7 @@ import Testing
         let ghosts = canvas.linkedFrameGhostRects(for: frame.id)
         #expect(ghosts.count == 4)
         for port in ConnectionPort.allCases {
+            surface.apply(config)
             canvas.mouseMoved(with: try mouse(.mouseMoved, at: center, surface: surface, window: window))
             #expect(canvas.hoveredNodeID == frame.id && canvas.selectedElementIDs.isEmpty)
             let rectangle = try #require(ghosts.first { $0.side == port }?.rectangle)

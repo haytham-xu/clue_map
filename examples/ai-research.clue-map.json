@@ -1,0 +1,58 @@
+{
+  "format": "clue-map",
+  "version": 1,
+  "board": {
+    "title": "A calmer research workflow",
+    "references": "Original illustrative example, not a factual research report. The public link demonstrates source capture only."
+  },
+  "nodes": [
+    {
+      "id": "question",
+      "type": "card",
+      "title": "Research question",
+      "content": [
+        { "type": "markdown", "text": "## What helps a team revisit a decision?\n\nExplore how evidence, context and conclusions can stay connected." }
+      ],
+      "details": [
+        { "type": "text", "text": "Scope: a small team's local research workflow. No user interviews have been conducted for this example." }
+      ],
+      "references": "Illustrative question created for the example."
+    },
+    {
+      "id": "hypotheses",
+      "type": "card",
+      "title": "Hypotheses to validate",
+      "showInNotes": true,
+      "content": [
+        { "type": "markdown", "text": "- Named sources may reduce lost context.\n- Short summaries may make evidence easier to revisit.\n- Writing down uncertainty may improve later review." }
+      ],
+      "references": "These are hypotheses, not established findings."
+    },
+    {
+      "id": "source",
+      "type": "card",
+      "title": "A public resource",
+      "content": [
+        { "type": "link", "text": "Swift documentation", "url": "https://www.swift.org/documentation/#the-swift-programming-language" },
+        { "type": "text", "text": "A sample named link. Its content has not been used as evidence for the hypotheses." }
+      ]
+    },
+    {
+      "id": "next",
+      "type": "shape",
+      "shape": "roundedRectangle",
+      "text": "Validate with real users"
+    },
+    {
+      "id": "reminder",
+      "type": "text",
+      "text": "Keep claims, evidence and uncertainty distinct."
+    }
+  ],
+  "edges": [
+    { "from": "question", "to": "hypotheses" },
+    { "from": "hypotheses", "to": "source" },
+    { "from": "hypotheses", "to": "next", "type": "anchored", "fromSide": "bottom", "toSide": "top" },
+    { "from": "reminder", "to": "question" }
+  ]
+}

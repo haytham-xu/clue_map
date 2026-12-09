@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct NativeNameField: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var text: String
     @Environment(\.isEnabled) private var enabled
     let identifier: String
@@ -18,9 +19,9 @@ struct NativeNameField: NSViewRepresentable {
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.text = $text
         if field.stringValue != text { field.stringValue = text }
-        field.placeholderString = placeholder; field.isEnabled = enabled
+        field.placeholderString = L10n.text(placeholder); field.isEnabled = enabled
         field.identifier = NSUserInterfaceItemIdentifier(identifier)
-        field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel("Frame name")
+        field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel(L10n.text("Frame name"))
     }
     @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
         var text: Binding<String>
@@ -32,6 +33,7 @@ struct NativeNameField: NSViewRepresentable {
 }
 
 struct NativePropertyButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Environment(\.isEnabled) private var enabled
     let identifier: String
     let label: String
@@ -47,9 +49,9 @@ struct NativePropertyButton: NSViewRepresentable {
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.action = action; button.isEnabled = enabled
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
-        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(label)
-        button.setAccessibilityValue(selected ? "Selected" : "Not selected")
-        button.toolTip = label
+        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(L10n.text(label))
+        button.setAccessibilityValue(L10n.text(selected ? "Selected" : "Not selected"))
+        button.toolTip = L10n.text(label)
     }
     @MainActor final class Coordinator: NSObject {
         var action: () -> Void
@@ -59,6 +61,7 @@ struct NativePropertyButton: NSViewRepresentable {
 }
 
 struct ToolbarActionButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Environment(\.isEnabled) private var enabled
     let title: String
     let symbol: String
@@ -75,15 +78,20 @@ struct ToolbarActionButton: NSViewRepresentable {
     }
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.action = action
-        button.title = showsTitle ? title : ""
+        button.title = showsTitle ? L10n.text(title) : ""
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         button.imagePosition = showsTitle ? .imageLeading : .imageOnly
-        button.isBordered = primary; button.bezelColor = primary ? MapTheme.accentNS : nil
-        button.contentTintColor = primary ? .white : MapTheme.accentNS
+        let filled = primary && showsTitle
+        button.isBordered = filled; button.bezelColor = filled ? MapTheme.accentNS : nil
+        button.contentTintColor = filled ? .white : MapTheme.accentNS
         button.isEnabled = enabled
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
-        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(title)
-        button.toolTip = title
+        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(L10n.text(title))
+        button.toolTip = L10n.text(title)
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width,
+               height: proposal.height ?? nsView.intrinsicContentSize.height)
     }
     @MainActor final class Coordinator: NSObject {
         var action: () -> Void

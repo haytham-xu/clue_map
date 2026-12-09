@@ -6,12 +6,15 @@ import UniformTypeIdentifiers
 enum CardEditorPresentation: Equatable { case panel, inspector, notes, popup, layout }
 
 struct CardEditor: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: CardDraftSession
     @FocusState private var focusedBlockID: UUID?
     @FocusState private var titleFocused: Bool
     @State private var headerHintDismissed = false
     @State private var notesDetailsExpanded = false
+    @State private var titleFontExpanded = false
+    private let maximumBlockHeight: CGFloat
     @State private var checkpointTask: Task<Void, Never>?
     let assets: AssetRepository
     private let linkPreviews: LinkPreviewStore?
@@ -37,7 +40,7 @@ struct CardEditor: View {
          folders: [ClueBoard] = [], location: NoteID? = nil,
          folderSave: ((NoteID, ClueCard, UUID, Bool) -> NoteID?)? = nil,
          editorSave: ((NoteID, ClueCard, UUID, Bool, Set<CardGeometryField>) -> NoteID?)? = nil,
-         headerPlaceholder: String? = nil) {
+         headerPlaceholder: String? = nil, maximumBlockHeight: CGFloat = CardEditorSettings.defaultMaximumHeight) {
         _session = StateObject(wrappedValue: CardDraftSession.reusable(card: card,
             namespace: namespace ?? assets.directoryURL.absoluteString,
             reportError: reportError, checkpoint: checkpoint, location: location, folderSave: folderSave, editorSave: editorSave, save: save))
@@ -52,6 +55,7 @@ struct CardEditor: View {
         self.folders = folders
         initialLocation = location
         self.headerPlaceholder = headerPlaceholder
+        self.maximumBlockHeight = maximumBlockHeight
     }
 
     var body: some View {
@@ -145,22 +149,29 @@ struct CardEditor: View {
                 VStack(alignment: .leading, spacing: 24) {
                     if isInspector {
                         VStack(alignment: .leading, spacing: 12) {
-                            Text("Layout").font(.system(size: 12, weight: .semibold))
+                            Text(L10n.text("Layout")).font(.system(size: 12, weight: .semibold))
                             CardGeometryRail(session: session, compact: true)
                         }
                     }
-                    Toggle("Show in Notes", isOn: $session.draft.isNote)
+                    Toggle(L10n.text("Show in Notes"), isOn: $session.draft.isNote)
                         .toggleStyle(.checkbox).font(.system(size: 12))
-                        .help("Only checked cards appear in Notes.")
+                        .help(L10n.text("Only checked cards appear in Notes."))
                         .accessibilityIdentifier("clue-map-editor-is-note")
                     if isNotes {
-                        TextField("Title", text: $session.draft.header, axis: .vertical)
-                            .textFieldStyle(.plain).font(TextStyleResolver.swiftUIFont(session.draft.headerTextStyle, size: 26, weight: .semibold))
-                            .accessibilityIdentifier("clue-map-note-title")
+                        HStack(alignment: .top) {
+                            TextField(L10n.text("Title"), text: $session.draft.header, axis: .vertical)
+                                .textFieldStyle(.plain).font(TextStyleResolver.swiftUIFont(session.draft.headerTextStyle, size: 26, weight: .semibold))
+                                .accessibilityIdentifier("clue-map-note-title")
+                            titleFontToggle
+                        }
                     } else {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Title").font(.system(size: 12, weight: .semibold))
-                            TextField("Title (optional)", text: $session.draft.header,
+                            HStack {
+                                Text(L10n.text("Title")).font(.system(size: 12, weight: .semibold))
+                                Spacer()
+                                titleFontToggle
+                            }
+                            TextField(L10n.text("Title (optional)"), text: $session.draft.header,
                                       prompt: Text(titlePrompt).foregroundStyle(.secondary))
                                 .textFieldStyle(.roundedBorder).focused($titleFocused)
                                 .font(.system(size: 13))
@@ -168,25 +179,19 @@ struct CardEditor: View {
                                     if focused { headerHintDismissed = true }
                                 }
                                 .accessibilityIdentifier("clue-map-editor-title")
-                            Text("Leave empty to show only the content.").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                     }
-                    if isInspector || presentation == .popup {
-                        titleFontControls
-                    } else {
-                        DisclosureGroup("Title font") { titleFontControls.padding(.top, 8) }
-                            .font(.system(size: 12)).accessibilityIdentifier("clue-map-header-font-disclosure")
-                    }
-                    contentSection(title: "Content", subtitle: "Visible on the board when it contains blocks", items: $session.draft.content, isDetails: false)
+                    if titleFontExpanded { titleFontControls }
+                    contentSection(title: L10n.text("Content"), items: $session.draft.content, isDetails: false)
                     if isNotes {
                         Divider()
-                        DisclosureGroup("Details", isExpanded: $notesDetailsExpanded) {
-                            contentSection(title: "Details", subtitle: "", items: $session.draft.details, isDetails: true)
+                        DisclosureGroup(L10n.text("Details"), isExpanded: $notesDetailsExpanded) {
+                            contentSection(title: L10n.text("Details"), items: $session.draft.details, isDetails: true)
                                 .padding(.top, 12)
                         }.font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                             .accessibilityIdentifier("clue-map-note-details-toggle")
                     } else {
-                        contentSection(title: "Details", subtitle: "Shown when added; collapsed by default", items: $session.draft.details, isDetails: true)
+                        contentSection(title: L10n.text("Details"), items: $session.draft.details, isDetails: true)
                     }
                     referencesSection
                 }.padding(isNotes ? 12 : 20).frame(maxWidth: isNotes ? 860 : .infinity, alignment: .leading)
@@ -198,8 +203,13 @@ struct CardEditor: View {
 
     private var titlePrompt: String {
         let hint = headerPlaceholder?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !hint.isEmpty else { return "Title (optional)" }
+        guard !hint.isEmpty else { return L10n.text("Title (optional)") }
         return headerHintDismissed ? "" : hint
+    }
+
+    private var titleFontToggle: some View {
+        ToolbarActionButton(title: L10n.text("Font"), symbol: titleFontExpanded ? "chevron.down" : "chevron.right",
+            identifier: "clue-map-header-font-disclosure", showsTitle: true) { titleFontExpanded.toggle() }.fixedSize()
     }
 
     private var titleFontControls: some View {
@@ -211,7 +221,7 @@ struct CardEditor: View {
     private var referencesSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Divider()
-            Label("References", systemImage: "text.book.closed")
+            Label(L10n.text("References"), systemImage: "text.book.closed")
                 .font(.system(size: isNotes ? 12 : 14, weight: .semibold))
                 .foregroundStyle(isNotes ? Color.secondary : Color.primary)
             if isNotes {
@@ -221,14 +231,14 @@ struct CardEditor: View {
                     .padding(8).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
             } else {
-                TextEditor(text: $session.draft.references).font(TextStyleResolver.swiftUIFont(session.draft.referencesTextStyle, size: 13)).scrollContentBackground(.hidden)
-                    .frame(minHeight: 100, maxHeight: 150).padding(6)
+                GrowingCardTextEditor(text: $session.draft.references, identifier: "clue-map-editor-references",
+                    maximumHeight: maximumBlockHeight, textStyle: session.draft.referencesTextStyle)
+                    .fixedSize(horizontal: false, vertical: true).padding(6)
                     .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                     .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.7))
-                    .accessibilityIdentifier("clue-map-editor-references")
             }
-            DisclosureGroup("References font") {
-                TextStyleControls(title: "Font", style: $session.draft.referencesTextStyle,
+            DisclosureGroup(L10n.text("References font")) {
+                TextStyleControls(title: L10n.text("Font"), style: $session.draft.referencesTextStyle,
                     defaultSize: isNotes ? 15 : 13,
                     identifierPrefix: "clue-map-references-font-" + session.draft.id.uuidString)
                     .padding(.top, 8)
@@ -242,15 +252,15 @@ struct CardEditor: View {
                 HStack {
                     if session.importsInFlight > 0 {
                         ProgressView().controlSize(.small)
-                        Text("Adding media…").font(.caption).foregroundStyle(.secondary)
+                        Text(L10n.text("Adding media…")).font(.caption).foregroundStyle(.secondary)
                     }
                     if let error = session.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
                     Spacer()
                     if presentation == .panel {
-                        EditorActionButton(title: "Cancel", identifier: "clue-map-editor-cancel", small: false) {
+                        EditorActionButton(title: L10n.text("Cancel"), identifier: "clue-map-editor-cancel", small: false) {
                             session.cancel(); closeEditor()
                         }.fixedSize()
-                        EditorActionButton(title: "Done", identifier: "clue-map-editor-done", small: false, isDefault: true) {
+                        EditorActionButton(title: L10n.text("Done"), identifier: "clue-map-editor-done", small: false, isDefault: true) {
                             session.requestSave(); closeEditor()
                         }.fixedSize()
                     }
@@ -260,8 +270,8 @@ struct CardEditor: View {
 
     private var folderPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Label("Folder", systemImage: "folder").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
-            Picker("Folder", selection: $session.destinationBoardID) {
+            Label(L10n.text("Folder"), systemImage: "folder").font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+            Picker(L10n.text("Folder"), selection: $session.destinationBoardID) {
                 ForEach(folders) { board in
                     Text(board.name).tag(Optional(board.id))
                         .disabled(board.id != session.location?.boardID && board.cards.contains { $0.id == session.draft.id })
@@ -290,28 +300,18 @@ struct CardEditor: View {
 
     private func closeEditor() { if let closeAction { closeAction() } else { dismiss() } }
 
-    private func contentSection(title: String, subtitle: String, items: Binding<[ContentBlock]>, isDetails: Bool) -> some View {
+    private func contentSection(title: String, items: Binding<[ContentBlock]>, isDetails: Bool) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if !isNotes {
                 HStack {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.system(size: 14, weight: .semibold))
-                        Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary)
-                    }
+                    Text(L10n.text(title)).font(.system(size: 14, weight: .semibold))
                     Spacer()
                 }
             }
             insertionBar(items: items, isDetails: isDetails, anchor: .start(in: items.wrappedValue), atStart: true)
-            if items.wrappedValue.isEmpty {
-                HStack {
-                    Image(systemName: "square.dashed").foregroundStyle(.tertiary)
-                    Text("Insert a block above. Mix text, Markdown, links, images and videos.").font(.system(size: 12)).foregroundStyle(.secondary)
-                    Spacer()
-                }.padding(16).background(Color.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 10))
-            }
             ForEach(items) { block in
                 let blockID = block.wrappedValue.id
-                EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, presentation: presentation, focusedBlockID: $focusedBlockID,
+                EditorBlockRow(block: block, assets: assets, linkPreviews: linkPreviews, presentation: presentation, maximumBlockHeight: maximumBlockHeight, focusedBlockID: $focusedBlockID,
                     moveUp: { move(blockID, in: items, offset: -1) },
                     moveDown: { move(blockID, in: items, offset: 1) },
                     remove: { items.wrappedValue.removeAll { $0.id == blockID } },
@@ -328,6 +328,7 @@ struct CardEditor: View {
         BlockInsertionBar(atStart: atStart, importing: session.importsInFlight > 0, compact: true,
             insertText: { insert(kind: .text, at: anchor, into: items) },
             insertMarkdown: { insert(kind: .markdown, at: anchor, into: items) },
+            insertCode: { insert(kind: .code, at: anchor, into: items) },
             insertLink: { insert(kind: .link, at: anchor, into: items) },
             insertImage: { chooseMedia(video: false, isDetails: isDetails, at: anchor) },
             insertVideo: { chooseMedia(video: true, isDetails: isDetails, at: anchor) },
@@ -359,7 +360,7 @@ struct CardEditor: View {
         panel.allowedContentTypes = video ? [.movie] : [.image]
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.message = isNotes ? "Add to this note" : "Add to this card"
+        panel.message = L10n.text(isNotes ? "Add to this note" : "Add to this card")
         let completion: (NSApplication.ModalResponse) -> Void = { response in
             Task { @MainActor in
                 guard response == .OK else {
@@ -400,16 +401,19 @@ struct CardEditor: View {
 }
 
 private struct EditorBlockRow: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var block: ContentBlock
     let assets: AssetRepository
     let linkPreviews: LinkPreviewStore?
     let presentation: CardEditorPresentation
+    let maximumBlockHeight: CGFloat
     let focusedBlockID: FocusState<UUID?>.Binding
     let moveUp: () -> Void
     let moveDown: () -> Void
     let remove: () -> Void
     let chooseMedia: (Bool) -> Void
     @State private var hovering = false
+    @State private var fontExpanded = false
     private var isNotes: Bool { presentation == .notes }
     private var quietText: Bool { isNotes && block.kind == .text }
 
@@ -417,23 +421,24 @@ private struct EditorBlockRow: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: symbol).foregroundStyle(.secondary)
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                Picker(L10n.text("Block type"), selection: $block.kind) {
+                    ForEach(ContentKind.allCases, id: \.self) { Text(L10n.text($0.displayName)).tag($0) }
+                }.labelsHidden().pickerStyle(.menu).fixedSize()
+                    .accessibilityIdentifier("clue-map-block-type-" + block.id.uuidString)
                 Spacer()
-                Button(action: moveUp) { Image(systemName: "arrow.up") }.help("Move up")
-                Button(action: moveDown) { Image(systemName: "arrow.down") }.help("Move down")
-                Button(action: remove) { Image(systemName: "trash") }.help("Remove block")
+                if block.kind == .text || block.kind == .markdown || block.kind == .code || block.kind == .link {
+                    ToolbarActionButton(title: L10n.text("Font"), symbol: fontExpanded ? "chevron.down" : "chevron.right",
+                        identifier: "clue-map-block-font-disclosure-" + block.id.uuidString, showsTitle: true) { fontExpanded.toggle() }.fixedSize()
+                }
+                Button(action: moveUp) { Image(systemName: "arrow.up") }.help(L10n.text("Move up"))
+                Button(action: moveDown) { Image(systemName: "arrow.down") }.help(L10n.text("Move down"))
+                Button(action: remove) { Image(systemName: "trash") }.help(L10n.text("Remove block"))
             }.buttonStyle(.borderless).font(.system(size: 11))
                 .opacity(quietText && !hovering && focusedBlockID.wrappedValue != block.id ? 0 : 1)
                 .allowsHitTesting(!quietText || hovering || focusedBlockID.wrappedValue == block.id)
             editor
-            if block.kind == .text || block.kind == .markdown || block.kind == .link {
-                if presentation == .inspector || presentation == .popup {
-                    fontControls
-                } else {
-                    DisclosureGroup("Font") { fontControls.padding(.top, 8) }
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("clue-map-block-font-disclosure-" + block.id.uuidString)
-                }
+            if fontExpanded, block.kind == .text || block.kind == .markdown || block.kind == .code || block.kind == .link {
+                fontControls
             }
         }.padding(quietText ? 5 : 12)
             .background(Color.primary.opacity(quietText ? 0 : 0.025), in: RoundedRectangle(cornerRadius: 10))
@@ -442,39 +447,33 @@ private struct EditorBlockRow: View {
     }
 
     private var title: String {
-        switch block.kind { case .text: return "Text"; case .markdown: return "Markdown"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
+        switch block.kind { case .text: return "Text"; case .markdown: return "Markdown"; case .code: return "Code"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
     }
     private var fontControls: some View {
-        TextStyleControls(title: "Typography", style: $block.textStyle,
+        TextStyleControls(title: L10n.text("Typography"), style: $block.textStyle,
             defaultSize: isNotes ? 15 : (block.kind == .link ? 12 : 13),
             defaultWeight: block.kind == .link ? .medium : .regular,
             identifierPrefix: "clue-map-block-font-" + block.id.uuidString)
     }
     private var symbol: String {
-        switch block.kind { case .text: return "text.alignleft"; case .markdown: return "textformat"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }
+        switch block.kind { case .text: return "text.alignleft"; case .markdown: return "textformat"; case .code: return "chevron.left.forwardslash.chevron.right"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }
     }
 
     @ViewBuilder private var editor: some View {
         switch block.kind {
-        case .text, .markdown:
-            if isNotes {
-                GrowingNoteTextEditor(text: $block.text, identifier: (block.kind == .markdown ? "clue-map-note-markdown-" : "clue-map-note-text-") + block.id.uuidString,
-                    requestsFocus: focusedBlockID.wrappedValue == block.id,
-                    didFocus: { focusedBlockID.wrappedValue = block.id }, textStyle: block.textStyle)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else {
-                TextEditor(text: $block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13,
-                    monospaced: block.kind == .markdown)).scrollContentBackground(.hidden)
-                    .focused(focusedBlockID, equals: block.id)
-                    .accessibilityIdentifier((block.kind == .markdown ? "clue-map-editor-markdown-" : "clue-map-editor-text-") + block.id.uuidString)
-                    .frame(minHeight: 75, maxHeight: 120)
-                    .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
-            }
+        case .text, .markdown, .code:
+            GrowingCardTextEditor(text: $block.text,
+                identifier: (isNotes ? "clue-map-note-" : "clue-map-editor-") + block.kind.rawValue + "-" + block.id.uuidString,
+                maximumHeight: maximumBlockHeight, requestsFocus: focusedBlockID.wrappedValue == block.id,
+                didFocus: { focusedBlockID.wrappedValue = block.id }, textStyle: block.textStyle,
+                monospaced: block.kind == .markdown || block.kind == .code, defaultFontSize: isNotes ? 15 : 13)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
         case .link:
-            TextField("Display name (optional)", text: $block.text).textFieldStyle(.roundedBorder)
+            TextField(L10n.text("Display name (optional)"), text: $block.text).textFieldStyle(.roundedBorder)
                 .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13))
                 .accessibilityIdentifier("clue-map-link-name-\(block.id.uuidString)")
-            TextField("https://…", text: $block.url).textFieldStyle(.roundedBorder)
+            TextField(L10n.text("https://…"), text: $block.url).textFieldStyle(.roundedBorder)
                 .focused(focusedBlockID, equals: block.id)
                 .accessibilityIdentifier("clue-map-link-url-\(block.id.uuidString)")
             ViewThatFits(in: .horizontal) {
@@ -500,31 +499,32 @@ private struct EditorBlockRow: View {
             }
         case .image:
             if let id = block.assetID { AssetThumbnail(assetID: id, assets: assets, height: isNotes ? 260 : 160) }
-            else { Button("Choose an image") { chooseMedia(false) }.accessibilityIdentifier("clue-map-choose-image-" + block.id.uuidString) }
+            else { Button(L10n.text("Choose an image")) { chooseMedia(false) }.accessibilityIdentifier("clue-map-choose-image-" + block.id.uuidString) }
         case .video:
             if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: isNotes ? 240 : 180) }
-            else { Button("Choose a video") { chooseMedia(true) }.accessibilityIdentifier("clue-map-choose-video-" + block.id.uuidString) }
+            else { Button(L10n.text("Choose a video")) { chooseMedia(true) }.accessibilityIdentifier("clue-map-choose-video-" + block.id.uuidString) }
         }
     }
 
     private var linkModePicker: some View {
-        Picker("Link display", selection: $block.linkDisplayMode) {
-            Text("Link").tag(LinkDisplayMode.link)
-            Text("Preview").tag(LinkDisplayMode.preview)
+        Picker(L10n.text("Link display"), selection: $block.linkDisplayMode) {
+            Text(L10n.text("Link")).tag(LinkDisplayMode.link)
+            Text(L10n.text("Preview")).tag(LinkDisplayMode.preview)
         }.pickerStyle(.segmented).labelsHidden()
-            .accessibilityLabel("Link display mode")
+            .accessibilityLabel(L10n.text("Link display mode"))
             .accessibilityIdentifier("clue-map-link-mode-\(block.id.uuidString)")
     }
 }
 
 private struct LinkPreviewRefreshButton: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let block: ContentBlock
     @ObservedObject var linkPreviews: LinkPreviewStore
 
     var body: some View {
         let state = linkPreviews.state(for: block.url)
-        EditorActionButton(title: "Refresh", symbol: "arrow.clockwise",
-            identifier: "clue-map-link-refresh-\(block.id.uuidString)", label: "Refresh link preview",
+        EditorActionButton(title: L10n.text("Refresh"), symbol: "arrow.clockwise",
+            identifier: "clue-map-link-refresh-\(block.id.uuidString)", label: L10n.text("Refresh link preview"),
             enabled: !state.isLoading && LinkPreviewURL.normalized(block.url) != nil) {
                 let rawURL = block.url
                 Task { await linkPreviews.load(rawURL, refresh: true) }
@@ -533,6 +533,7 @@ private struct LinkPreviewRefreshButton: View {
 }
 
 private struct LinkPreviewEditorStatus: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let block: ContentBlock
     @ObservedObject var linkPreviews: LinkPreviewStore
 
@@ -540,12 +541,12 @@ private struct LinkPreviewEditorStatus: View {
         let state = linkPreviews.state(for: block.url)
         Group {
             if state.error != nil {
-                Text(state.snapshot == nil ? "Preview unavailable. Open the link or try Refresh."
-                     : "Could not refresh. The saved preview is still available.")
+                Text(state.snapshot == nil ? L10n.text("Preview unavailable. Open the link or try Refresh.")
+                     : L10n.text("Could not refresh. The saved preview is still available."))
             } else if state.isLoading, state.snapshot != nil {
-                Text("Loading preview…")
+                Text(L10n.text("Loading preview…"))
             } else if let snapshot = state.snapshot {
-                Text("Saved preview").help(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))
+                Text(L10n.text("Saved preview")).help(snapshot.fetchedAt.formatted(date: .abbreviated, time: .shortened))
             }
         }.font(.system(size: 11)).foregroundStyle(.secondary)
             .accessibilityIdentifier("clue-map-link-preview-status-\(block.id.uuidString)")
@@ -553,11 +554,13 @@ private struct LinkPreviewEditorStatus: View {
 }
 
 private struct BlockInsertionBar: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let atStart: Bool
     let importing: Bool
     var compact = false
     let insertText: () -> Void
     let insertMarkdown: () -> Void
+    let insertCode: () -> Void
     let insertLink: () -> Void
     let insertImage: () -> Void
     let insertVideo: () -> Void
@@ -570,7 +573,7 @@ private struct BlockInsertionBar: View {
                 ViewThatFits(in: .horizontal) {
                     singleRow
                     VStack(alignment: .leading, spacing: 7) {
-                        HStack(spacing: 7) { textButton; markdownButton; linkButton; Spacer(minLength: 0) }
+                        HStack(spacing: 7) { textButton; markdownButton; codeButton; linkButton; Spacer(minLength: 0) }
                         HStack(spacing: 7) { imageButton; videoButton; pasteButton; Spacer(minLength: 0) }
                     }
                     VStack(alignment: .leading, spacing: 7) {
@@ -579,7 +582,7 @@ private struct BlockInsertionBar: View {
                         HStack(spacing: 7) { videoButton; pasteButton; Spacer(minLength: 0) }
                     }
                     VStack(alignment: .leading, spacing: 7) {
-                        textButton; markdownButton; linkButton; imageButton; videoButton; pasteButton
+                        textButton; markdownButton; codeButton; linkButton; imageButton; videoButton; pasteButton
                     }
                 }
             } else { singleRow }
@@ -593,40 +596,45 @@ private struct BlockInsertionBar: View {
     private var singleRow: some View {
         HStack(spacing: 7) {
             if !compact {
-                Text(atStart ? "Start" : "Insert here")
+                Text(atStart ? L10n.text("Start") : L10n.text("Insert here"))
                     .font(.system(size: 10)).foregroundStyle(.secondary).frame(width: 54, alignment: .leading)
             }
-            textButton; markdownButton; linkButton; imageButton; videoButton; pasteButton
+            textButton; markdownButton; codeButton; linkButton; imageButton; videoButton; pasteButton
             Spacer(minLength: 0)
         }
     }
     private var textButton: some View {
-        EditorActionButton(title: "Text", symbol: "plus", identifier: "clue-map-insert-text",
-                           label: "Insert text here", action: insertText).fixedSize()
+        EditorActionButton(title: L10n.text("Text"), symbol: "plus", identifier: "clue-map-insert-text",
+                           label: L10n.text("Insert text here"), action: insertText).fixedSize()
     }
     private var markdownButton: some View {
-        EditorActionButton(title: "Markdown", symbol: "plus", identifier: "clue-map-insert-markdown",
-                           label: "Insert Markdown here", action: insertMarkdown).fixedSize()
+        EditorActionButton(title: L10n.text("Markdown"), symbol: "plus", identifier: "clue-map-insert-markdown",
+                           label: L10n.text("Insert Markdown here"), action: insertMarkdown).fixedSize()
+    }
+    private var codeButton: some View {
+        EditorActionButton(title: L10n.text("Code"), symbol: "plus", identifier: "clue-map-insert-code",
+            label: L10n.text("Insert code here"), action: insertCode).fixedSize()
     }
     private var linkButton: some View {
-        EditorActionButton(title: "Link", symbol: "plus", identifier: "clue-map-insert-link",
-                           label: "Insert a link here", action: insertLink).fixedSize()
+        EditorActionButton(title: L10n.text("Link"), symbol: "plus", identifier: "clue-map-insert-link",
+                           label: L10n.text("Insert a link here"), action: insertLink).fixedSize()
     }
     private var imageButton: some View {
-        EditorActionButton(title: "Image", symbol: "plus", identifier: "clue-map-insert-image",
-                           label: "Insert an image here", enabled: !importing, action: insertImage).fixedSize()
+        EditorActionButton(title: L10n.text("Image"), symbol: "plus", identifier: "clue-map-insert-image",
+                           label: L10n.text("Insert an image here"), enabled: !importing, action: insertImage).fixedSize()
     }
     private var videoButton: some View {
-        EditorActionButton(title: "Video", symbol: "plus", identifier: "clue-map-insert-video",
-                           label: "Insert a video here", enabled: !importing, action: insertVideo).fixedSize()
+        EditorActionButton(title: L10n.text("Video"), symbol: "plus", identifier: "clue-map-insert-video",
+                           label: L10n.text("Insert a video here"), enabled: !importing, action: insertVideo).fixedSize()
     }
     private var pasteButton: some View {
         EditorActionButton(title: "", symbol: "doc.on.clipboard", identifier: "clue-map-insert-paste-image",
-                           label: "Paste an image here", enabled: !importing, action: pasteImage).fixedSize()
+                           label: L10n.text("Paste an image here"), enabled: !importing, action: pasteImage).fixedSize()
     }
 }
 
-private struct EditorActionButton: NSViewRepresentable {
+struct EditorActionButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let title: String
     var symbol: String?
     let identifier: String
@@ -645,7 +653,7 @@ private struct EditorActionButton: NSViewRepresentable {
     }
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.action = action
-        button.title = title
+        button.title = L10n.text(title)
         button.image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: nil) }
         button.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
         button.controlSize = small ? .small : .regular
@@ -656,8 +664,8 @@ private struct EditorActionButton: NSViewRepresentable {
         button.contentTintColor = isDefault ? .white : nil
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
         button.setAccessibilityIdentifier(identifier)
-        button.setAccessibilityLabel(label ?? title)
-        button.toolTip = label
+        button.setAccessibilityLabel(L10n.text(label ?? title))
+        button.toolTip = label.map { L10n.text($0) }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? { nsView.intrinsicContentSize }
     @MainActor final class Coordinator: NSObject {

@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct MainView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     static let inspectorWidth: CGFloat = 360
     @ObservedObject var store: AppStore
     @State private var renameBoardID: UUID?
@@ -23,8 +24,8 @@ struct MainView: View {
                     statusBar(board)
                 } else {
                     Spacer()
-                    if store.saveStatus == .loading { ProgressView("Opening Clue Map…") }
-                    else { Text("Create a board to start collecting clues.").foregroundStyle(.secondary) }
+                    if store.saveStatus == .loading { ProgressView(L10n.text("Opening Clue Map…")) }
+                    else { Text(L10n.text("Create a board to start collecting clues.")).foregroundStyle(.secondary) }
                     Spacer()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -45,7 +46,7 @@ struct MainView: View {
                     } else if store.isConnectionInspectorVisible, store.currentConnection != nil {
                         ConnectionInspector(store: store)
                     } else {
-                        Text("Select an element to edit its properties.")
+                        Text(L10n.text("Select an element to edit its properties."))
                             .font(.callout).foregroundStyle(.secondary).padding(18)
                     }
                 }.frame(width: Self.inspectorWidth)
@@ -53,13 +54,16 @@ struct MainView: View {
         }.frame(minWidth: 960, minHeight: 660)
         .disabled(store.isClosing)
         .background(CardPopupPresenter(store: store).frame(width: 0, height: 0))
+        .sheet(item: $store.boardImportRequest) { request in
+            BoardImportView(store: store, request: request)
+        }
         .background(Color(nsColor: .windowBackgroundColor))
         .animation(.easeInOut(duration: 0.16), value: store.isSidebarCollapsed)
         .onChange(of: store.isSidebarCollapsed) { _, collapsed in if collapsed { commitBoardRename() } }
         .onChange(of: store.mode) { _, _ in commitBoardRename() }
         .onChange(of: store.workspace.selectedBoardID) { _, current in if renameBoardID != current { commitBoardRename() } }
-        .alert("Unable to complete the action", isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
-            Button("OK", role: .cancel) { store.errorMessage = nil }
+        .alert(L10n.text("Unable to complete the action"), isPresented: Binding(get: { store.errorMessage != nil }, set: { if !$0 { store.errorMessage = nil } })) {
+            Button(L10n.text("OK"), role: .cancel) { store.errorMessage = nil }
         } message: { Text(store.errorMessage ?? "") }
     }
 
@@ -73,21 +77,21 @@ struct MainView: View {
             } else {
                 HStack(spacing: 9) {
                     brandIcon
-                    Text("Clue Map").font(.system(size: 15, weight: .semibold))
+                    Text(L10n.text("Clue Map")).font(.system(size: 15, weight: .semibold))
                     Spacer(minLength: 0)
                     sidebarToggle
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
             HStack(spacing: 4) {
-                modeButton(.whiteboard, title: "Canvas", symbol: "rectangle.3.group")
-                modeButton(.notes, title: "Notes", symbol: "doc.text")
+                modeButton(.whiteboard, title: L10n.text("Canvas"), symbol: "rectangle.3.group")
+                modeButton(.notes, title: L10n.text("Notes"), symbol: "doc.text")
             }.padding(.horizontal, store.isSidebarCollapsed ? 2 : 10).padding(.bottom, 20)
             if store.mode == .notes {
                 Button { store.showAllNotes() } label: {
                     HStack(spacing: 9) {
                         Image(systemName: "doc.text").font(.system(size: 14)).frame(width: 20)
                         if !store.isSidebarCollapsed {
-                            Text("All Notes").font(.system(size: 12, weight: store.notesShowsAll ? .medium : .regular))
+                            Text(L10n.text("All Notes")).font(.system(size: 12, weight: store.notesShowsAll ? .medium : .regular))
                             Spacer(minLength: 0)
                             Text("\(store.workspace.boards.reduce(0) { $0 + $1.cards.filter(\.isNote).count })").font(.system(size: 10)).foregroundStyle(.secondary)
                         }
@@ -95,17 +99,17 @@ struct MainView: View {
                         .frame(maxWidth: .infinity).contentShape(Rectangle())
                         .background(store.notesShowsAll ? MapTheme.accent.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
                         .foregroundStyle(store.notesShowsAll ? MapTheme.accent : Color.primary.opacity(0.8))
-                }.buttonStyle(.plain).help("All Notes").accessibilityLabel("All Notes")
+                }.buttonStyle(.plain).help(L10n.text("All Notes")).accessibilityLabel(L10n.text("All Notes"))
                     .accessibilityIdentifier("clue-map-all-notes").padding(.horizontal, 10).padding(.bottom, 12)
             }
             HStack {
                 if !store.isSidebarCollapsed {
-                    Text(store.mode == .notes ? "FOLDERS" : "BOARDS").font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
+                    Text(store.mode == .notes ? L10n.text("FOLDERS") : L10n.text("BOARDS")).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
                     Spacer()
                 }
-                Button { store.createBoard(name: store.mode == .notes ? "New Folder" : "New Board") } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
-                    .buttonStyle(.plain).help(store.mode == .notes ? "New Folder · ⇧⌘N" : "New Board · ⇧⌘N")
-                    .accessibilityLabel(store.mode == .notes ? "New Folder" : "New Board").disabled(!store.isReady)
+                Button { store.createBoard(name: L10n.text(store.mode == .notes ? "New Folder" : "New Board")) } label: { Image(systemName: "plus").frame(width: 24, height: 24) }
+                    .buttonStyle(.plain).help(store.mode == .notes ? L10n.text("New Folder · ⇧⌘N") : L10n.text("New Board · ⇧⌘N"))
+                    .accessibilityLabel(store.mode == .notes ? L10n.text("New Folder") : L10n.text("New Board")).disabled(!store.isReady)
             }.padding(.horizontal, store.isSidebarCollapsed ? 10 : 20).padding(.bottom, 9)
             ScrollView {
                 VStack(spacing: 5) {
@@ -144,7 +148,7 @@ struct MainView: View {
                                 }).frame(width: 24, height: 28)
                         }
                         }.frame(height: 38).help(board.name)
-                            .contextMenu { Button("Rename") { beginBoardRename(board.id, expand: true) } }
+                            .contextMenu { Button(L10n.text("Rename")) { beginBoardRename(board.id, expand: true) } }
                         }
                     }
                 }.padding(.horizontal, 10)
@@ -153,10 +157,10 @@ struct MainView: View {
             SettingsLink {
                 HStack(spacing: 8) {
                     Image(systemName: "gearshape").frame(width: 20)
-                    if !store.isSidebarCollapsed { Text("Settings"); Spacer() }
+                    if !store.isSidebarCollapsed { Text(L10n.text("Settings")); Spacer() }
                 }.font(.system(size: 12)).padding(.horizontal, 20).frame(height: 36)
-            }.buttonStyle(.plain).foregroundStyle(.secondary).help("Settings · ⌘,")
-                .accessibilityLabel("Settings")
+            }.buttonStyle(.plain).foregroundStyle(.secondary).help(L10n.text("Settings · ⌘,"))
+                .accessibilityLabel(L10n.text("Settings"))
                 .accessibilityIdentifier("clue-map-settings-link")
             HStack(spacing: 6) {
                 if store.isSidebarCollapsed {
@@ -164,7 +168,7 @@ struct MainView: View {
                         .overlay(alignment: .bottomTrailing) { Circle().fill(saveColor).frame(width: 5, height: 5) }
                 } else {
                     Circle().fill(saveColor).frame(width: 5, height: 5)
-                    Text(saveText).font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(L10n.text(saveText)).font(.system(size: 10)).foregroundStyle(.secondary)
                     Spacer()
                 }
             }.help(saveText).padding(store.isSidebarCollapsed ? 18 : 20)
@@ -233,37 +237,45 @@ struct MainView: View {
         let textCount = board.frames.filter { $0.shape == .text }.count
         let shapeCount = board.frames.count - textCount
         return VStack(alignment: .leading, spacing: 3) {
-            Text(store.mode == .notes && store.notesShowsAll ? "All Notes" : board.name)
+            Text(store.mode == .notes && store.notesShowsAll ? L10n.text("All Notes") : board.name)
                 .font(.system(size: 19, weight: .semibold)).lineLimit(1)
                 .accessibilityIdentifier("clue-map-board-title")
-            Text(store.mode == .notes ? "\(notesCount) \(notesCount == 1 ? "note" : "notes")" :
-                "\(board.cards.count) \(board.cards.count == 1 ? "card" : "cards") · \(shapeCount) \(shapeCount == 1 ? "shape" : "shapes") · \(textCount) \(textCount == 1 ? "text element" : "text elements") · \(board.connections.count) \(board.connections.count == 1 ? "connection" : "connections")")
+            Text(store.mode == .notes ? L10n.count(notesCount, singular: "note", plural: "notes") :
+                [L10n.count(board.cards.count, singular: "card", plural: "cards"),
+                 L10n.count(shapeCount, singular: "shape", plural: "shapes"),
+                 L10n.count(textCount, singular: "text element", plural: "text elements"),
+                 L10n.count(board.connections.count, singular: "connection", plural: "connections")].joined(separator: " · "))
                 .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
         }
     }
 
     private var toolbarActions: some View {
         GeometryReader { proxy in
-            let narrow = proxy.size.width < 140
-            let buttonSize: CGFloat = narrow ? 24 : 26
-            HStack(spacing: narrow ? 5 : 10) {
+            let narrow = proxy.size.width < 180
+            let tight = proxy.size.width < 150
+            let buttonSize: CGFloat = tight ? 22 : (narrow ? 24 : 26)
+            HStack(spacing: tight ? 3 : (narrow ? 5 : 10)) {
                 if store.mode == .whiteboard {
-                    ToolbarActionButton(title: "Add Image or Video", symbol: "photo.badge.plus",
+                    ToolbarActionButton(title: L10n.text("Import AI Board"), symbol: "square.and.arrow.down",
+                        identifier: "clue-map-import-board", showsTitle: false) {
+                            commitBoardRename(); store.beginBoardImport()
+                        }.frame(width: buttonSize, height: buttonSize)
+                    ToolbarActionButton(title: L10n.text("Add Image or Video"), symbol: "photo.badge.plus",
                         identifier: "clue-map-add-media", showsTitle: false) { commitBoardRename(); chooseImages() }
                         .frame(width: buttonSize, height: buttonSize)
                 }
                 ToolbarActionButton(title: store.mode == .notes ? "Add Note" : "Add Card", symbol: "plus",
                     identifier: store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card",
-                    showsTitle: proxy.size.width >= 195, primary: true) { commitBoardRename(); store.createAndEditCard() }
-                    .frame(width: proxy.size.width >= 195 ? 84 : buttonSize, height: buttonSize)
-                    .help(store.mode == .notes ? "Add Note · ⌘N" : "Add Card · ⌘N")
-                    .accessibilityLabel(store.mode == .notes ? "Add Note" : "Add Card")
+                    showsTitle: proxy.size.width >= 230, primary: true) { commitBoardRename(); store.createAndEditCard() }
+                    .frame(width: proxy.size.width >= 230 ? 84 : buttonSize, height: buttonSize)
+                    .help(store.mode == .notes ? L10n.text("Add Note · ⌘N") : L10n.text("Add Card · ⌘N"))
+                    .accessibilityLabel(store.mode == .notes ? L10n.text("Add Note") : L10n.text("Add Card"))
                     .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
                 if store.mode == .whiteboard {
-                    ToolbarActionButton(title: "References", symbol: "text.book.closed",
-                        identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 260) {
+                    ToolbarActionButton(title: L10n.text("References"), symbol: "text.book.closed",
+                        identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 300) {
                             commitBoardRename(); store.toggleReferencesInspector()
-                        }.frame(width: proxy.size.width >= 260 ? 88 : buttonSize, height: buttonSize)
+                        }.frame(width: proxy.size.width >= 300 ? 88 : buttonSize, height: buttonSize)
                     PanelIconButton(symbol: "sidebar.right", label: store.isInspectorPinned ? "Hide inspector" : "Pin inspector",
                                     identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
                         toggleRightInspector()
@@ -305,7 +317,9 @@ struct MainView: View {
                     moveFrame: { if store.currentBoard?.id == board.id { store.moveFrame($0, to: $1, final: $2) } },
                     resizeFrame: { if store.currentBoard?.id == board.id { store.resizeFrame($0, width: $1, height: $2, final: $3) } },
                     editFrame: store.editFrame, newFrame: { _ = store.createFrame(at: $0) },
-                    selectElements: store.selectElements, moveElements: { store.moveElements($0, final: $1) },
+                    selectElements: store.selectElements, moveElements: {
+                        if store.currentBoard?.id == board.id { store.moveElements($0, final: $1) }
+                    },
                     createLinkedCard: { store.createLinkedCard(from: $0, at: $1) },
                     createLinkedCardSized: { store.createLinkedCard(from: $0, at: $1, size: $2) },
                     groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer,
@@ -313,7 +327,9 @@ struct MainView: View {
                     resizeElements: { store.resizeElements($0, final: $1, in: board.id) },
                     cancelElementResize: { store.cancelElementResize(in: board.id) },
                     createLinkedFrame: { store.createLinkedFrame(from: $0, at: $1, in: board.id) },
-                    inspectCard: store.inspectCard),
+                    inspectCard: store.inspectCard,
+                    copySelection: { store.copySelection(in: board.id) },
+                    createResource: { store.createCanvasResource(at: $0, in: board.id) }),
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
@@ -321,14 +337,15 @@ struct MainView: View {
                 }, newConnectionType: store.newConnectionType,
                 requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil,
                 selectedFrameID: store.selectedFrameID, selectedElementIDs: store.selectedElementIDs,
-                editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true)
+                editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true, cardPreset: store.cardPreset)
             if board.cards.isEmpty && board.frames.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))
-                    Text("Start with a clue").font(.system(size: 20, weight: .medium))
-                    Text("Collect text, links, images and videos, then connect them.").font(.system(size: 12)).foregroundStyle(.secondary)
-                    Button("New Card") { store.createAndEditCard() }.buttonStyle(.borderedProminent).tint(MapTheme.accent)
+                    Text(L10n.text("Start with a clue")).font(.system(size: 20, weight: .medium))
+                    Text(L10n.text("Collect text, links, images and videos, then connect them.")).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Button(L10n.text("New Card")) { store.createAndEditCard() }.buttonStyle(.borderedProminent).tint(MapTheme.accent)
                 }.padding(32).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+                    .onTapGesture(count: 2) { store.createCanvasResource(at: store.visibleCenter, in: board.id) }
             }
         }
     }
@@ -336,12 +353,12 @@ struct MainView: View {
     private func statusBar(_ board: ClueBoard) -> some View {
         HStack(spacing: 7) {
             Image(systemName: store.mode == .notes ? "doc.text" : "cursorarrow").font(.system(size: 9))
-            if store.mode == .notes { Text("\(notesCount) \(notesCount == 1 ? "note" : "notes")") }
-            else { Text(store.selectedConnectionID != nil ? "Edit in the inspector · Delete to remove" :
-                 "Double-click to edit · Right-click for actions")
+            if store.mode == .notes { Text(L10n.count(notesCount, singular: "note", plural: "notes")) }
+            else { Text(store.selectedConnectionID != nil ? L10n.text("Edit in the inspector · Delete to remove") :
+                 L10n.text("Double-click to edit · Right-click for actions"))
                 .lineLimit(1) }
             Spacer()
-            Text(store.mode == .notes ? "⌘N New Note" : "⌘V Paste").padding(.trailing, 12)
+            Text(store.mode == .notes ? L10n.text("⌘N New Note") : L10n.text("⌘V Paste")).padding(.trailing, 12)
             if store.mode == .whiteboard { Text("\(Int(board.viewport.magnification * 100))%").monospacedDigit() }
         }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 16).frame(height: 30)
     }
@@ -373,6 +390,7 @@ private struct CanvasToolbarLabelStyle: LabelStyle {
 }
 
 struct PanelIconButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let symbol: String
     let label: String
     let identifier: String
@@ -390,8 +408,8 @@ struct PanelIconButton: NSViewRepresentable {
         context.coordinator.action = action
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
-        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(label)
-        button.toolTip = label; button.isEnabled = enabled
+        button.setAccessibilityIdentifier(identifier); button.setAccessibilityLabel(L10n.text(label))
+        button.toolTip = L10n.text(label); button.isEnabled = enabled
     }
     @MainActor final class Coordinator: NSObject {
         var action: () -> Void
@@ -401,6 +419,7 @@ struct PanelIconButton: NSViewRepresentable {
 }
 
 struct SidebarModeButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let title: String
     let symbol: String
     let collapsed: Bool
@@ -430,9 +449,9 @@ struct SidebarModeButton: NSViewRepresentable {
         button.isEnabled = enabled
         button.identifier = NSUserInterfaceItemIdentifier(identifier)
         button.setAccessibilityIdentifier(identifier)
-        button.setAccessibilityLabel(title)
+        button.setAccessibilityLabel(L10n.text(title))
         button.setAccessibilityValue(selected ? "Selected" : "")
-        button.toolTip = title + (identifier.hasSuffix("whiteboard") ? " · ⌘1" : " · ⌘2")
+        button.toolTip = L10n.text(title) + (identifier.hasSuffix("whiteboard") ? " · ⌘1" : " · ⌘2")
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? (collapsed ? 40 : 194), height: proposal.height ?? 38)
@@ -445,6 +464,7 @@ struct SidebarModeButton: NSViewRepresentable {
 }
 
 private struct SidebarMaterial: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .sidebar; view.blendingMode = .behindWindow; view.state = .active

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct SidebarBoardHitTarget: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let label: String
     let identifier: String
     let action: () -> Void

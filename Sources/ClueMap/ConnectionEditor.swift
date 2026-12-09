@@ -3,15 +3,16 @@ import ClueMapCore
 import SwiftUI
 
 struct ConnectionInspector: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("Connection").font(.system(size: 15, weight: .semibold))
+                Text(L10n.text("Connection")).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if !store.isInspectorPinned {
-                    PanelIconButton(symbol: "xmark", label: "Close connection inspector", identifier: "clue-map-inspector-close",
+                    PanelIconButton(symbol: "xmark", label: L10n.text("Close connection inspector"), identifier: "clue-map-inspector-close",
                                     action: store.closeConnectionInspector).frame(width: 24, height: 24)
                 }
             }.padding(18)
@@ -35,11 +36,11 @@ struct ConnectionInspector: View {
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             label("Type")
-                            Picker("Type", selection: binding(\.type, fallback: connection.type)) {
-                                ForEach(ConnectionType.allCases, id: \.self) { type in Text(type.displayName).tag(type) }
+                            Picker(L10n.text("Type"), selection: binding(\.type, fallback: connection.type)) {
+                                ForEach(ConnectionType.allCases, id: \.self) { type in Text(L10n.text(type.displayName)).tag(type) }
                             }.pickerStyle(.segmented).labelsHidden()
                             if connection.type == .free {
-                                Text("Straight when clear; smooth curves around obstacles.").font(.caption).foregroundStyle(.secondary)
+                                Text(L10n.text("Straight when clear; smooth curves around obstacles.")).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         if connection.type == .anchored {
@@ -52,27 +53,27 @@ struct ConnectionInspector: View {
                         if connection.type == .anchored {
                             VStack(alignment: .leading, spacing: 8) {
                                 label("Shape")
-                                Picker("Shape", selection: shapeBinding) {
-                                    ForEach(ConnectionStyle.allCases, id: \.self) { style in Text(style.displayName).tag(style) }
+                                Picker(L10n.text("Shape"), selection: shapeBinding) {
+                                    ForEach(ConnectionStyle.allCases, id: \.self) { style in Text(L10n.text(style.displayName)).tag(style) }
                                 }.pickerStyle(.segmented).labelsHidden()
                             }
-                            Text("Drag the handles on the line to adjust its path.").font(.caption).foregroundStyle(.secondary)
+                            Text(L10n.text("Drag the handles on the line to adjust its path.")).font(.caption).foregroundStyle(.secondary)
                         }
                         VStack(alignment: .leading, spacing: 7) {
                             HStack {
                                 label("Width")
                                 Spacer()
-                                TextField("Width", value: binding(\.appearance.width, fallback: connection.appearance.width, field: .width),
+                                TextField(L10n.text("Width"), value: binding(\.appearance.width, fallback: connection.appearance.width, field: .width),
                                           format: .number.precision(.fractionLength(0...2)))
                                     .textFieldStyle(.roundedBorder).monospacedDigit().multilineTextAlignment(.trailing).frame(width: 60)
-                                    .onSubmit { store.endConnectionEdit() }.accessibilityLabel("Exact connection width")
+                                    .onSubmit { store.endConnectionEdit() }.accessibilityLabel(L10n.text("Exact connection width"))
                                 Stepper("Adjust width", value: binding(\.appearance.width, fallback: connection.appearance.width),
                                         in: ConnectionAppearance.widthRange, step: 0.1).labelsHidden().fixedSize()
                             }
                             Slider(value: widthFraction, in: 0...1, onEditingChanged: { editing in
                                 if editing, let id = store.currentConnection?.id { store.beginConnectionEdit(id, field: .width) }
                                 else { store.endConnectionEdit() }
-                            }).accessibilityLabel("Connection width")
+                            }).accessibilityLabel(L10n.text("Connection width"))
                             HStack(spacing: 4) {
                                 ForEach(ConnectionWidthSelection.recommendations, id: \.self) { width in
                                     Button { _ = store.updateConnection(connection.id) { $0.appearance.width = width } } label: {
@@ -83,9 +84,9 @@ struct ConnectionInspector: View {
                                     }.buttonStyle(.plain).help("Set width to \(width)")
                                 }
                             }
-                            Text("Option-drag for fine adjustment, or enter an exact value.").font(.caption).foregroundStyle(.secondary)
+                            Text(L10n.text("Option-drag for fine adjustment, or enter an exact value.")).font(.caption).foregroundStyle(.secondary)
                         }
-                        ColorPresetPicker(title: "Color", selection: colorBinding,
+                        ColorPresetPicker(title: L10n.text("Color"), selection: colorBinding,
                             identifierPrefix: "clue-map-connection-color").id(connection.id)
                         VStack(alignment: .leading, spacing: 7) {
                             HStack {
@@ -97,7 +98,7 @@ struct ConnectionInspector: View {
                                    onEditingChanged: { editing in
                                 if editing, let id = store.currentConnection?.id { store.beginConnectionEdit(id, field: .opacity) }
                                 else { store.endConnectionEdit() }
-                            }).accessibilityLabel("Connection opacity")
+                            }).accessibilityLabel(L10n.text("Connection opacity"))
                         }
                         VStack(alignment: .leading, spacing: 8) {
                             label("Pattern")
@@ -117,12 +118,12 @@ struct ConnectionInspector: View {
                 }
             }
             Divider()
-            Text("Changes save automatically").font(.caption).foregroundStyle(.secondary).padding(18)
+            Text(L10n.text("Changes save automatically")).font(.caption).foregroundStyle(.secondary).padding(18)
         }.background(Color(nsColor: .windowBackgroundColor))
             .accessibilityIdentifier("clue-map-connection-inspector")
     }
 
-    private func label(_ value: String) -> some View { Text(value).font(.callout.weight(.medium)) }
+    private func label(_ value: String) -> some View { Text(L10n.text(value)).font(.callout.weight(.medium)) }
     private func cardTitle(_ id: UUID) -> String {
         store.endpointName(id)
     }
@@ -182,25 +183,26 @@ struct ConnectionInspector: View {
         VStack(alignment: .leading, spacing: 8) {
             label(title)
             Picker(title, selection: selection) {
-                ForEach(ConnectionPort.allCases, id: \.self) { port in Text(port.displayName).tag(port) }
+                ForEach(ConnectionPort.allCases, id: \.self) { port in Text(L10n.text(port.displayName)).tag(port) }
             }.pickerStyle(.segmented).labelsHidden()
         }
     }
 }
 
 private struct RouteResetButton: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let action: () -> Void
     func makeCoordinator() -> Coordinator { Coordinator(action: action) }
     func makeNSView(context: Context) -> NSButton {
-        let button = NSButton(title: "Reset route", target: context.coordinator, action: #selector(Coordinator.pressed))
+        let button = NSButton(title: L10n.text("Reset route"), target: context.coordinator, action: #selector(Coordinator.pressed))
         button.bezelStyle = .rounded
         button.setContentHuggingPriority(.defaultLow, for: .horizontal)
         button.identifier = NSUserInterfaceItemIdentifier("clue-map-reset-route")
         button.setAccessibilityIdentifier("clue-map-reset-route")
-        button.setAccessibilityLabel("Reset route")
+        button.setAccessibilityLabel(L10n.text("Reset route"))
         return button
     }
-    func updateNSView(_ view: NSButton, context: Context) { context.coordinator.action = action }
+    func updateNSView(_ view: NSButton, context: Context) { context.coordinator.action = action; view.title = L10n.text("Reset route"); view.setAccessibilityLabel(L10n.text("Reset route")) }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSButton, context: Context) -> CGSize? {
         CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: proposal.height ?? 30)
     }
@@ -212,6 +214,7 @@ private struct RouteResetButton: NSViewRepresentable {
 }
 
 private struct StrokeSample: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let pattern: ConnectionPattern
     let marker: ConnectionMarker
     let atStart: Bool

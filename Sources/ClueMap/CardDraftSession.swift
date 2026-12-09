@@ -218,15 +218,15 @@ final class CardDraftSession: ObservableObject {
         var items = isDetails ? draft.details : draft.content
         if let replacingBlockID, let first = blocks.first,
            first.kind == .image || first.kind == .video,
-           let index = items.firstIndex(where: { $0.id == replacingBlockID && $0.kind == first.kind && $0.assetID == nil
-               && $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.url.isEmpty }) {
-            var populated = first; populated.id = replacingBlockID
-            items[index] = populated
+           let index = items.firstIndex(where: { $0.id == replacingBlockID && $0.assetID == nil }) {
+            // A type switch keeps the owned import destination. Populate only
+            // its asset, retaining the current kind, text, URL and typography.
+            items[index].assetID = first.assetID
             ContentInsertionAnchor.after(replacingBlockID, in: items).insert(Array(blocks.dropFirst()), into: &items)
         } else if replacingBlockID == nil {
             anchor.insert(blocks, into: &items)
         }
-        // A removed, repurposed or already-filled template slot must not
+        // A removed or already-filled template slot must not
         // create a new row when its pending replacement arrives.
         if isDetails { draft.details = items } else { draft.content = items }
         finishIfReady()
@@ -310,11 +310,9 @@ final class CardDraftSession: ObservableObject {
     }
 
     private static func isEmpty(_ block: ContentBlock) -> Bool {
-        switch block.kind {
-        case .text, .markdown: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .link: block.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .image, .video: block.assetID == nil
-        }
+        // Type changes retain hidden payloads, including media destinations.
+        block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && block.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && block.assetID == nil
     }
 }

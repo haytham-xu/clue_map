@@ -40,10 +40,13 @@ struct CanvasActions {
     var cancelElementResize: (() -> Void)? = nil
     var createLinkedFrame: ((UUID, MapPoint) -> Void)? = nil
     var inspectCard: ((UUID) -> Void)? = nil
+    var copySelection: (() -> Void)? = nil
+    var createResource: ((MapPoint) -> Void)? = nil
 }
 
 @MainActor
 struct MapCanvasView: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     var board: ClueBoard
     var selectedCardID: UUID?
     var selectedConnectionID: UUID?
@@ -56,6 +59,7 @@ struct MapCanvasView: NSViewRepresentable {
     var editTrigger: CardEditTrigger = .singleClick
     var usesInspectorEditing = false
     var usesDirectEditing = false
+    var cardPreset = CardPresetSettings()
 
     func makeNSView(context: Context) -> ClueCanvasScrollView {
         let view = ClueCanvasScrollView()
@@ -75,6 +79,7 @@ private enum CanvasMetrics {
     static let frameTitleHeight: CGFloat = 24
     static let linkedCardGap: CGFloat = 48
     static let dragThreshold: CGFloat = 3
+    static let alignmentThreshold: CGFloat = 6
     static let accent = NSColor(red: 0.72, green: 0.31, blue: 0.29, alpha: 1)
 }
 
@@ -154,7 +159,7 @@ final class ClueCanvasDocumentView: NSView {
     private var usesInspectorEditing = false
     private var usesDirectEditing = false
     private(set) var hoveredNodeID: UUID?
-    private var linkedFrameOriginID: UUID?
+    private var linkedGhostOriginID: UUID?
     private var trackingArea: NSTrackingArea?
     private struct InlineTextSession {
         let id: UUID
@@ -169,14 +174,18 @@ final class ClueCanvasDocumentView: NSView {
     private var inlineTextFocusMonitor: NSObjectProtocol?
     private var selectionFocusMonitor: Any?
     private struct ElementDrag {
+        let boardID: UUID
         let pointer: CGPoint
         let positions: [UUID: MapPoint]
+        let cards: [CGRect]
+        let stationaryCards: [CGRect]
         let clickedID: UUID
         let clickCount: Int
         let allowsEditing: Bool
         var didMove = false
     }
     private var elementDrag: ElementDrag?
+    private(set) var alignmentGuides: [CanvasAlignmentGuide] = []
     private struct CardGeometrySnapshot: Equatable {
         let position: MapPoint
         let width: Double
@@ -200,6 +209,8 @@ final class ClueCanvasDocumentView: NSView {
     }
     private var selectionResizeDrag: SelectionResizeDrag?
     private struct MarqueeDrag {
+        let boardID: UUID?
+        let createsResource: Bool
         let origin: CGPoint
         let initialSelection: Set<UUID>
         let previousSelection: Set<UUID>
@@ -214,6 +225,7 @@ final class ClueCanvasDocumentView: NSView {
         var didMove = false
     }
     private var ghostClick: GhostClick?
+    private var ghostCreationPending = false
     private var connectionClick: (id: UUID, pointer: CGPoint, clickCount: Int, didMove: Bool)?
     private var routeTask: Task<Void, Never>?
     private var routeGeneration = 0
@@ -312,7 +324,7 @@ final class ClueCanvasDocumentView: NSView {
         super.init(frame: frameRect)
         registerForDraggedTypes([.fileURL])
         setAccessibilityIdentifier("clue-map-canvas")
-        setAccessibilityLabel("Clue board")
+        setAccessibilityLabel(L10n.text("Clue board"))
         portOverlay.canvas = self
         portOverlay.frame = bounds
         portOverlay.autoresizingMask = [.width, .height]
@@ -393,6 +405,7 @@ final class ClueCanvasDocumentView: NSView {
         contentFactory = configuration.cardContent
         actions = configuration.actions
         board = configuration.board
+        ghostCreationPending = false
         if priorFrameShapes != frameBoundaryShapes || priorFrameCornerRadii != frameCornerRadii {
             cancelFreeDragRouting(); committedFreePreview = nil
             routeDrag = nil; routeDragPreview = nil; clearRoutePreview(); routeDragWaypoints = []
@@ -423,8 +436,8 @@ final class ClueCanvasDocumentView: NSView {
         if changedBoard {
             connectionClick = nil
             ghostClick = nil
-            linkedFrameOriginID = nil
-            hoveredNodeID = nil; elementDrag = nil; marqueeDrag = nil
+            linkedGhostOriginID = nil
+            hoveredNodeID = nil; elementDrag = nil; marqueeDrag = nil; alignmentGuides = []
             cancelFreeDragRouting(); committedFreePreview = nil
             routeDrag = nil; routeDragPreview = nil; clearRoutePreview(); routeDragWaypoints = []; resizeDrag = nil; frameDrag = nil
             routeTask?.cancel(); routeGeneration += 1; viewportGeneration += 1
@@ -816,7 +829,7 @@ final class ClueCanvasDocumentView: NSView {
     private func finishSelectionFocus() {
         finishEditingTextFrame(save: true)
         hoveredNodeID = nil
-        linkedFrameOriginID = nil
+        linkedGhostOriginID = nil
         cancelConnection()
         setSelection([])
     }
@@ -843,9 +856,14 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     func linkedCardGhostRect(for id: UUID) -> CGRect? {
-        guard let shell = cardBounds[id] else { return nil }
-        return CGRect(x: shell.maxX + CanvasMetrics.linkedCardGap, y: shell.midY - ClueCardGeometry.minimumShellHeight / 2,
-                      width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight)
+        linkedCardGhostRects(for: id).first { $0.side == .right }?.rectangle
+    }
+
+    func linkedCardGhostRects(for id: UUID) -> [FrameGhost] {
+        guard let shell = cardBounds[id] else { return [] }
+        let occupied = nodeBounds.filter { $0.key != id }.map(\.value) + Array(detailsBounds.values)
+        return FrameGhostGeometry.candidates(around: shell, occupied: occupied, gap: CanvasMetrics.linkedCardGap,
+            ghostSize: shell.size)
     }
 
     func linkedFrameGhostRects(for id: UUID) -> [FrameGhost] {
@@ -858,7 +876,7 @@ final class ClueCanvasDocumentView: NSView {
 
     private func linkedGhostRects(for id: UUID) -> [FrameGhost] {
         if cardBounds[id] != nil, actions?.createLinkedCard != nil || actions?.createLinkedCardSized != nil {
-            return linkedCardGhostRect(for: id).map { [FrameGhost(side: .right, rectangle: $0)] } ?? []
+            return linkedCardGhostRects(for: id)
         }
         return actions?.createLinkedFrame != nil ? linkedFrameGhostRects(for: id) : []
     }
@@ -875,8 +893,7 @@ final class ClueCanvasDocumentView: NSView {
         guard inlineTextSession == nil, selectionResizeDrag == nil, sourceCardID == nil, elementDrag == nil, marqueeDrag == nil, frameDrag == nil,
               resizeDrag == nil, routeDrag == nil, panStartPoint == nil else { return }
         let prior = hoveredNodeID
-        if let id = linkedFrameOriginID, let shell = nodeBounds[id],
-           !linkedFrameGhostRects(for: id).isEmpty,
+        if let id = linkedGhostOriginID, let shell = nodeBounds[id],
            linkedGhostRects(for: id).contains(where: {
                shell.union($0.rectangle).insetBy(dx: -12 / camera.zoom, dy: -12 / camera.zoom).contains(point)
            }), node(at: point).map({ node in
@@ -884,25 +901,30 @@ final class ClueCanvasDocumentView: NSView {
            }) ?? true {
             hoveredNodeID = id
         }
-        else if let id = node(at: point) { linkedFrameOriginID = nil; hoveredNodeID = id }
+        else if let id = node(at: point) { linkedGhostOriginID = nil; hoveredNodeID = id }
         else if let id = hoveredNodeID, let shell = nodeBounds[id],
                 linkedGhostRects(for: id).contains(where: {
                     shell.union($0.rectangle).insetBy(dx: -12 / camera.zoom, dy: -12 / camera.zoom).contains(point)
                 }) {
             // Keep the origin alive while crossing the short bridge into its ghost.
-        } else { linkedFrameOriginID = nil; hoveredNodeID = nil }
+        } else { linkedGhostOriginID = nil; hoveredNodeID = nil }
         if prior != hoveredNodeID { invalidateCanvas() }
     }
 
     private func beginElementDrag(_ id: UUID, event: NSEvent, allowsEditing: Bool = true) {
-        linkedFrameOriginID = nil
+        guard let boardID = board?.id else { return }
+        alignmentGuides = []
+        linkedGhostOriginID = nil
         let extending = event.modifierFlags.contains(.shift)
         if extending || !selectedElementIDs.contains(id) { selectNode(id, extending: extending) }
         guard selectedElementIDs.contains(id) else { elementDrag = nil; return }
         let positions = Dictionary(uniqueKeysWithValues: selectedElementIDs.compactMap { id in
             nodeBounds[id].map { (id, MapPoint(x: $0.minX, y: $0.minY)) }
         })
-        elementDrag = ElementDrag(pointer: viewToWorld(convert(event.locationInWindow, from: nil)), positions: positions,
+        let order = board?.cards.map(\.id) ?? []
+        elementDrag = ElementDrag(boardID: boardID, pointer: viewToWorld(convert(event.locationInWindow, from: nil)), positions: positions,
+                                  cards: order.filter { positions[$0] != nil }.compactMap { cardBounds[$0] },
+                                  stationaryCards: order.filter { positions[$0] == nil }.compactMap { cardBounds[$0] },
                                   clickedID: id, clickCount: event.clickCount, allowsEditing: allowsEditing && !extending)
     }
 
@@ -947,40 +969,56 @@ final class ClueCanvasDocumentView: NSView {
 
     private func repositionInlineTextEditor() {
         guard let session = inlineTextSession, let editor = textFrameEditor, let rectangle = frameBounds[session.id] else { return }
-        editor.frame = viewRect(for: rectangle)
-        editor.configure(scale: camera.zoom, textStyle: board?.frames.first { $0.id == session.id }?.textStyle)
-        addSubview(editor, positioned: .above, relativeTo: nil)
+        let editorFrame = viewRect(for: rectangle)
+        if editor.frame != editorFrame { editor.frame = editorFrame }
+        if let frame = board?.frames.first(where: { $0.id == session.id }) {
+            editor.configure(scale: camera.zoom, textStyle: frame.textStyle,
+                horizontal: frame.textHorizontalAlignment, vertical: frame.textVerticalAlignment)
+        }
+        if subviews.last !== editor { addSubview(editor, positioned: .above, relativeTo: nil) }
     }
 
     private func installInlineTextMonitoring() {
         inlineTextMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
             guard let self, let editor = self.textFrameEditor else { return event }
-            if event.window === editor.window, editor.bounds.contains(editor.convert(event.locationInWindow, from: nil)) { return event }
+            if event.window === editor.window {
+                if editor.bounds.contains(editor.convert(event.locationInWindow, from: nil)) { return event }
+            } else {
+                guard let window = event.window, CardPopupPresenter.Coordinator.isOutsideDocumentWindow(window) else { return event }
+            }
             self.finishEditingTextFrame(save: true)
             return event
         }
         if let window {
             inlineTextFocusMonitor = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification,
                 object: window, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.finishEditingTextFrame(save: true) }
+                    MainActor.assumeIsolated {
+                        guard self?.textFrameEditor?.textView.hasMarkedText() != true else { return }
+                        self?.finishEditingTextFrame(save: true)
+                    }
                 }
         }
     }
 
     private func updateElementDrag(_ event: NSEvent) {
-        guard var drag = elementDrag else { return }
+        guard var drag = elementDrag, board?.id == drag.boardID else { return }
         let point = viewToWorld(convert(event.locationInWindow, from: nil))
         let delta = CGPoint(x: point.x - drag.pointer.x, y: point.y - drag.pointer.y)
         guard drag.didMove || hypot(delta.x, delta.y) * camera.zoom > CanvasMetrics.dragThreshold else { return }
         drag.didMove = true; elementDrag = drag; hoveredNodeID = nil
         NSCursor.closedHand.set()
-        let positions = drag.positions.mapValues { MapPoint(x: $0.x + delta.x, y: $0.y + delta.y) }
+        let alignment = CanvasAlignment.snap(moving: drag.cards, stationary: drag.stationaryCards,
+            delta: delta, threshold: event.modifierFlags.contains(.option) ? -1 : CanvasMetrics.alignmentThreshold / camera.zoom)
+        alignmentGuides = alignment.guides
+        let positions = drag.positions.mapValues { MapPoint(x: $0.x + alignment.delta.x, y: $0.y + alignment.delta.y) }
         moveHostedElements(positions, final: false)
     }
 
     private func finishElementDrag(_ event: NSEvent) {
         guard let drag = elementDrag else { return }
         elementDrag = nil
+        alignmentGuides = []
+        guard board?.id == drag.boardID else { invalidateCanvas(); return }
         if drag.didMove {
             let positions = Dictionary(uniqueKeysWithValues: drag.positions.keys.compactMap { id in
                 nodeBounds[id].map { (id, MapPoint(x: $0.minX, y: $0.minY)) }
@@ -1082,7 +1120,7 @@ final class ClueCanvasDocumentView: NSView {
             if let fill = frame.fillColor {
                 fill.nativeColor.withAlphaComponent(frame.fillOpacity).setFill(); path.fill()
             }
-            if selectedElementIDs.contains(frame.id) {
+            if selectedElementIDs.count == 1, selectedElementIDs.contains(frame.id) {
                 path.lineWidth = CGFloat(frame.appearance.width) * camera.zoom + 5
                 CanvasMetrics.accent.withAlphaComponent(0.10).setStroke(); path.stroke()
             }
@@ -1103,14 +1141,19 @@ final class ClueCanvasDocumentView: NSView {
                                  .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
         }
         if !frame.text.isEmpty, inlineTextSession?.id != frame.id {
-            let paragraph = NSMutableParagraphStyle(); paragraph.alignment = .center; paragraph.lineBreakMode = .byWordWrapping
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = FrameTextLayout.paragraphAlignment(frame.textHorizontalAlignment)
+            paragraph.lineBreakMode = .byWordWrapping
             let font = TextStyleResolver.nativeFont(frame.textStyle, size: 16, scale: camera.zoom)
             let target = viewRect(for: rectangle).insetBy(dx: 16 * camera.zoom, dy: 12 * camera.zoom)
             guard target.width > 1, target.height > 1 else { return }
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
             let measured = (frame.text as NSString).boundingRect(with: CGSize(width: max(1, target.width), height: .greatestFiniteMagnitude),
                                                                options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes).height
-            let textRect = CGRect(x: target.minX, y: max(target.minY, target.midY - measured / 2), width: max(1, target.width), height: min(measured + 2, target.height))
+            let inset = FrameTextLayout.verticalInset(frame.textVerticalAlignment,
+                availableHeight: target.height, textHeight: measured, minimum: 0)
+            let textRect = CGRect(x: target.minX, y: target.minY + inset,
+                width: max(1, target.width), height: min(measured + 2, target.height))
             (frame.text as NSString).draw(in: textRect, withAttributes: attributes)
         }
     }
@@ -1244,19 +1287,26 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     fileprivate func drawConnectionHandles() {
+        for guide in alignmentGuides {
+            let path = NSBezierPath()
+            path.move(to: worldToView(guide.start)); path.line(to: worldToView(guide.end))
+            path.lineWidth = 1; path.setLineDash([5, 4], count: 2, phase: 0)
+            CanvasMetrics.accent.withAlphaComponent(0.85).setStroke(); path.stroke()
+        }
         drawMarkers()
-        if let bounds = selectionResizeBounds, let handle = selectionResizeHandle,
-           selectionResizeHandle(at: handle) {
+        if let bounds = selectionOutlineBounds {
             let rectangle = viewRect(for: bounds).insetBy(dx: -6, dy: -6)
             let outline = NSBezierPath(rect: rectangle)
             outline.setLineDash([4, 3], count: 2, phase: 0); outline.lineWidth = 1.2
             CanvasMetrics.accent.withAlphaComponent(0.65).setStroke(); outline.stroke()
+        }
+        if let handle = selectionResizeHandle, selectionResizeHandle(at: handle) {
             let point = worldToView(handle)
             let square = NSBezierPath(roundedRect: CGRect(x: point.x - 5, y: point.y - 5, width: 10, height: 10), xRadius: 2, yRadius: 2)
             NSColor.controlBackgroundColor.setFill(); square.fill()
             CanvasMetrics.accent.setStroke(); square.lineWidth = 1.4; square.stroke()
         }
-        for id in selectedElementIDs {
+        for id in selectedElementIDs where selectedElementIDs.count == 1 {
             guard let shell = cardBounds[id] else { continue }
             for world in [shell] + (detailsBounds[id].map { [$0] } ?? []) {
                 let rectangle = viewRect(for: world).insetBy(dx: -1.5, dy: -1.5)
@@ -1290,7 +1340,10 @@ final class ClueCanvasDocumentView: NSView {
         }
         let visibleIDs: [UUID]
         if sourceCardID != nil { visibleIDs = newConnectionType == .free ? sourceCardID.map { [$0] } ?? [] : nodeIDs }
-        else { visibleIDs = Array(selectedElementIDs.union(hoveredNodeID.map { [$0] } ?? [])) }
+        else {
+            let selected = selectedElementIDs.count == 1 ? selectedElementIDs : []
+            visibleIDs = Array(selected.union(hoveredNodeID.map { [$0] } ?? []))
+        }
         for id in visibleIDs {
             guard let shell = nodeBounds[id] else { continue }
             for port in ConnectionPort.allCases {
@@ -1317,15 +1370,6 @@ final class ClueCanvasDocumentView: NSView {
                 let dot = NSBezierPath(roundedRect: CGRect(x: point.x - 4.5, y: point.y - 4.5, width: 9, height: 9), xRadius: 2, yRadius: 2)
                 NSColor.controlBackgroundColor.setFill(); dot.fill()
                 CanvasMetrics.accent.setStroke(); dot.lineWidth = 1.3; dot.stroke()
-            }
-        }
-        if selectedElementIDs.count > 1 {
-            let rectangles = selectedElementIDs.compactMap { nodeBounds[$0] }
-            if let first = rectangles.first {
-                let outer = viewRect(for: rectangles.dropFirst().reduce(first) { $0.union($1) }).insetBy(dx: -8, dy: -8)
-                let path = NSBezierPath(roundedRect: outer, xRadius: 5, yRadius: 5)
-                path.lineWidth = 1; path.setLineDash([5, 4], count: 2, phase: 0)
-                CanvasMetrics.accent.withAlphaComponent(0.6).setStroke(); path.stroke()
             }
         }
         if let drag = marqueeDrag, drag.didMove {
@@ -1377,11 +1421,15 @@ final class ClueCanvasDocumentView: NSView {
         CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
     }
 
-    var selectionResizeBounds: CGRect? {
-        guard selectedElementIDs.count > 1, actions?.resizeElements != nil else { return nil }
+    var selectionOutlineBounds: CGRect? {
+        guard selectedElementIDs.count > 1 else { return nil }
         let rectangles = selectedElementIDs.compactMap { nodeBounds[$0] }
         guard rectangles.count == selectedElementIDs.count, let first = rectangles.first else { return nil }
         return rectangles.dropFirst().reduce(first) { $0.union($1) }
+    }
+
+    var selectionResizeBounds: CGRect? {
+        actions?.resizeElements != nil ? selectionOutlineBounds : nil
     }
 
     var selectionResizeHandle: CGPoint? {
@@ -1411,13 +1459,26 @@ final class ClueCanvasDocumentView: NSView {
         NSCursor.crosshair.set(); invalidateCanvas()
     }
 
+    private func alignedResize(origin: CGPoint, size: CGSize, excluding ids: Set<UUID>,
+                               width: Bool = true, height: Bool = true, event: NSEvent) -> CGSize {
+        let result = CanvasAlignment.resize(rect: CGRect(origin: origin, size: size),
+            stationary: nodeBounds.filter { !ids.contains($0.key) }.map(\.value), width: width, height: height,
+            threshold: event.modifierFlags.contains(.option) ? 0 : 6 / camera.zoom)
+        alignmentGuides = result.guides
+        return result.size
+    }
+
     private func updateSelectionResize(_ event: NSEvent) {
         guard var drag = selectionResizeDrag, board?.id == drag.boardID else { return }
         let point = viewToWorld(convert(event.locationInWindow, from: nil))
         let dx = point.x - drag.pointer.x, dy = point.y - drag.pointer.y
         guard drag.didMove || hypot(dx, dy) * camera.zoom > CanvasMetrics.dragThreshold else { return }
-        let scaleX = max(CanvasMetrics.minimumDraggedExtent, drag.bounds.width + dx) / drag.bounds.width
-        let scaleY = max(CanvasMetrics.minimumDraggedExtent, drag.bounds.height + dy) / drag.bounds.height
+        let size = alignedResize(origin: drag.bounds.origin,
+            size: CGSize(width: max(CanvasMetrics.minimumDraggedExtent, drag.bounds.width + dx),
+                         height: max(CanvasMetrics.minimumDraggedExtent, drag.bounds.height + dy)),
+            excluding: Set(drag.rectangles.keys), event: event)
+        let scaleX = size.width / drag.bounds.width
+        let scaleY = size.height / drag.bounds.height
         let geometries = drag.rectangles.mapValues { rectangle in
             CanvasElementGeometry(position: MapPoint(x: drag.bounds.minX + (rectangle.minX - drag.bounds.minX) * scaleX,
                                                       y: drag.bounds.minY + (rectangle.minY - drag.bounds.minY) * scaleY),
@@ -1477,6 +1538,7 @@ final class ClueCanvasDocumentView: NSView {
     private func finishSelectionResize(save: Bool, restoreLocal: Bool = true, notifyCancel: Bool = true) {
         guard let drag = selectionResizeDrag else { return }
         selectionResizeDrag = nil
+        alignmentGuides = []
         defer { NSCursor.arrow.set(); invalidateCanvas() }
         guard drag.didMove else { return }
         if save, board?.id == drag.boardID {
@@ -1929,19 +1991,21 @@ final class ClueCanvasDocumentView: NSView {
         if spacePressed || event.buttonNumber == 2 { beginPan(event); return }
         if event.clickCount == 1, selectionResizeHandle(at: point) { beginSelectionResize(at: point); return }
         if !event.modifierFlags.contains(.shift), let ghost = linkedGhost(at: point), let boardID = board?.id {
+            guard !ghostCreationPending else { return }
             let position = MapPoint(x: ghost.rectangle.minX, y: ghost.rectangle.minY)
-            let create: () -> Void
+            let createElement: () -> Void
             if frameBounds[ghost.id] != nil, let action = actions?.createLinkedFrame {
-                create = { [weak self] in
-                    action(ghost.id, position)
-                    self?.linkedFrameOriginID = ghost.id
-                    self?.hoveredNodeID = ghost.id
-                }
+                createElement = { action(ghost.id, position) }
             } else if let action = actions?.createLinkedCardSized {
-                create = { action(ghost.id, position, ghost.rectangle.size) }
+                createElement = { action(ghost.id, position, ghost.rectangle.size) }
             } else if let action = actions?.createLinkedCard {
-                create = { action(ghost.id, position) }
+                createElement = { action(ghost.id, position) }
             } else { return }
+            let create = { [weak self] in
+                createElement()
+                self?.linkedGhostOriginID = ghost.id
+                self?.hoveredNodeID = ghost.id
+            }
             ghostClick = GhostClick(boardID: boardID, pointer: event.locationInWindow, create: create)
             return
         }
@@ -1996,7 +2060,12 @@ final class ClueCanvasDocumentView: NSView {
                 }
             } else if event.clickCount == 2 { actions?.editConnection(id) }
         } else {
-            marqueeDrag = MarqueeDrag(origin: point, initialSelection: event.modifierFlags.contains(.shift) ? selectedElementIDs : [],
+            let empty = !selectionContains(point) && !fullCardBounds.values.contains { $0.contains(point) }
+                && !frameBounds.values.contains { $0.contains(point) }
+                && !(board?.frames.contains { frameTitleBounds(for: $0.id)?.contains(point) == true } ?? false)
+            marqueeDrag = MarqueeDrag(boardID: board?.id,
+                                      createsResource: empty && event.clickCount == 2 && !event.modifierFlags.contains(.shift),
+                                      origin: point, initialSelection: event.modifierFlags.contains(.shift) ? selectedElementIDs : [],
                                       previousSelection: selectedElementIDs, current: point)
         }
     }
@@ -2044,8 +2113,11 @@ final class ClueCanvasDocumentView: NSView {
             guard drag.didMove || hypot(dx, dy) * camera.zoom > 2 else { return }
             frameDrag?.didMove = true
             if let axis = drag.axis {
-                resizeHostedFrame(drag.id, width: drag.original.width + (axis == .height ? 0 : dx),
-                                  height: drag.original.height + (axis == .width ? 0 : dy), final: false)
+                let size = alignedResize(origin: drag.original.origin,
+                    size: CGSize(width: max(CanvasMetrics.minimumDraggedExtent, drag.original.width + (axis == .height ? 0 : dx)),
+                                 height: max(CanvasMetrics.minimumDraggedExtent, drag.original.height + (axis == .width ? 0 : dy))),
+                    excluding: [drag.id], width: axis != .height, height: axis != .width, event: event)
+                resizeHostedFrame(drag.id, width: size.width, height: size.height, final: false)
             } else {
                 moveHostedFrame(drag.id, to: CGPoint(x: drag.original.minX + dx, y: drag.original.minY + dy), final: false)
             }
@@ -2057,7 +2129,11 @@ final class ClueCanvasDocumentView: NSView {
             resizeDrag?.didMove = true
             let width = drag.axis == .height ? drag.size.width : drag.size.width + point.x - drag.origin.x
             let height = drag.axis == .width ? drag.size.height : drag.size.height + point.y - drag.origin.y
-            resizeHostedCard(drag.id, width: width, height: height, final: false)
+            let minimumHeight = board?.cards.first(where: { $0.id == drag.id }).map { ClueCardGeometry.minimumHeight($0) } ?? 1
+            let size = alignedResize(origin: cardBounds[drag.id]?.origin ?? .zero,
+                size: CGSize(width: max(CanvasMetrics.minimumDraggedExtent, width), height: max(minimumHeight, height)),
+                excluding: [drag.id], width: drag.axis != .height, height: drag.axis != .width, event: event)
+            resizeHostedCard(drag.id, width: size.width, height: size.height, final: false)
             return
         }
         if let drag = routeDrag {
@@ -2106,6 +2182,7 @@ final class ClueCanvasDocumentView: NSView {
         invalidateCanvas()
     }
     override func mouseUp(with event: NSEvent) {
+        alignmentGuides = []; invalidateCanvas()
         if let click = connectionClick {
             connectionClick = nil
             let point = event.locationInWindow
@@ -2123,6 +2200,9 @@ final class ClueCanvasDocumentView: NSView {
             let point = event.locationInWindow
             if !ghost.didMove, board?.id == ghost.boardID,
                hypot(point.x - ghost.pointer.x, point.y - ghost.pointer.y) < CanvasMetrics.dragThreshold {
+                // Creation updates the store before SwiftUI applies the new
+                // hit-test geometry. Do not activate that stale ghost again.
+                ghostCreationPending = true
                 hoveredNodeID = nil
                 ghost.create()
                 invalidateCanvas()
@@ -2134,6 +2214,10 @@ final class ClueCanvasDocumentView: NSView {
             marqueeDrag = nil
             let point = viewToWorld(convert(event.locationInWindow, from: nil))
             if !drag.didMove, !selectionContains(point) { finishSelectionFocus() }
+            if !drag.didMove, drag.createsResource, drag.boardID == board?.id,
+               hypot(point.x - drag.origin.x, point.y - drag.origin.y) * camera.zoom <= CanvasMetrics.dragThreshold {
+                actions?.createResource?(MapPoint(x: point.x, y: point.y))
+            }
             invalidateCanvas(); return
         }
         if let drag = frameDrag {
@@ -2263,9 +2347,10 @@ final class ClueCanvasDocumentView: NSView {
         if event.keyCode == 53, inlineTextSession != nil { finishEditingTextFrame(save: false); return }
         if event.keyCode == 49 { spacePressed = true; NSCursor.openHand.set(); return }
         if event.keyCode == 53 {
+            alignmentGuides = []
             finishSelectionResize(save: false)
             ghostClick = nil
-            linkedFrameOriginID = nil
+            linkedGhostOriginID = nil
             connectionClick = nil
             if let drag = elementDrag { elementDrag = nil; moveHostedElements(drag.positions, final: true) }
             if let drag = marqueeDrag { marqueeDrag = nil; setSelection(drag.previousSelection) }
@@ -2299,11 +2384,16 @@ final class ClueCanvasDocumentView: NSView {
     }
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.modifierFlags.contains(.command) else { return super.performKeyEquivalent(with: event) }
+        if window?.firstResponder is NSTextView { return super.performKeyEquivalent(with: event) }
         if event.charactersIgnoringModifiers?.lowercased() == "z" { finishSelectionResize(save: false) }
         if event.charactersIgnoringModifiers?.lowercased() == "v" { paste(nil); return true }
+        if event.charactersIgnoringModifiers?.lowercased() == "c", !selectedElementIDs.isEmpty {
+            copy(nil); return true
+        }
         return super.performKeyEquivalent(with: event)
     }
     @objc func paste(_ sender: Any?) { actions?.paste(visibleWorldCenter) }
+    @objc func copy(_ sender: Any?) { actions?.copySelection?() }
     override func menu(for event: NSEvent) -> NSMenu? {
         contextPoint = viewToWorld(convert(event.locationInWindow, from: nil))
         if let id = node(at: contextPoint),
@@ -2352,7 +2442,7 @@ final class ClueCanvasDocumentView: NSView {
         } else {
             addMenuItem("New card here", action: #selector(contextNew), to: menu)
             addMenuItem("New frame here", action: #selector(contextNewFrame), to: menu)
-            addMenuItem("Paste text, links or images", action: #selector(contextPaste), to: menu)
+            addMenuItem("Paste", action: #selector(contextPaste), to: menu)
             if selectedElementIDs.count > 1 { appendSelectionCommands(to: menu) }
         }
         return menu
@@ -2368,6 +2458,7 @@ final class ClueCanvasDocumentView: NSView {
         return menu
     }
     private func appendSelectionCommands(to menu: NSMenu) {
+        addMenuItem("Copy", action: #selector(copy(_:)), to: menu)
         menu.addItem(.separator())
         if selectedElementIDs.count > 1, actions?.groupSelection != nil {
             addMenuItem("Group", action: #selector(contextGroup), to: menu)
@@ -2388,7 +2479,7 @@ final class ClueCanvasDocumentView: NSView {
     @objc private func contextForward() { actions?.changeLayer?(.bringForward) }
     @objc private func contextBackward() { actions?.changeLayer?(.sendBackward) }
     private func addMenuItem(_ title: String, action: Selector, to menu: NSMenu) {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
+        let item = NSMenuItem(title: L10n.text(title), action: action, keyEquivalent: ""); item.target = self; menu.addItem(item)
     }
     @objc private func contextNew() { actions?.newCard(MapPoint(x: contextPoint.x, y: contextPoint.y)) }
     @objc private func contextNewFrame() { actions?.newFrame(MapPoint(x: contextPoint.x, y: contextPoint.y)) }
@@ -2530,7 +2621,7 @@ private final class CardDragHandleView: NSView {
     init(cardID: UUID) {
         self.cardID = cardID; super.init(frame: .zero)
         setAccessibilityIdentifier("clue-card-drag-\(cardID.uuidString)")
-        setAccessibilityLabel("Drag card"); setAccessibilityRole(.group)
+        setAccessibilityLabel(L10n.text("Drag card")); setAccessibilityRole(.group)
     }
     required init?(coder: NSCoder) { nil }
     override var isFlipped: Bool { true }

@@ -6,6 +6,7 @@ import SwiftUI
 /// Local native playback with standard controls. Assigning a player prepares
 /// the first frame; playback begins only when the user presses Play.
 struct VideoPreview: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let assetID: String
     let assets: AssetRepository
 
@@ -14,7 +15,7 @@ struct VideoPreview: NSViewRepresentable {
         view.controlsStyle = .floating
         view.videoGravity = .resizeAspect
         view.showsFullScreenToggleButton = false
-        view.setAccessibilityLabel("Video")
+        view.setAccessibilityLabel(L10n.text("Video"))
         view.setAccessibilityIdentifier("clue-map-video-" + assetID)
         updateNSView(view, context: context)
         return view

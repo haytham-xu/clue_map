@@ -32,6 +32,7 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
     private var closed = false
     private var scale: CGFloat = 0
     private var textStyle: TextStyle?
+    private var verticalAlignment: FrameTextVerticalAlignment = .center
     private var layingOutText = false
 
     init(text: String, identifier: String, finished: @escaping (Bool) -> Void) {
@@ -41,6 +42,7 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         drawsBackground = false
         contentView.drawsBackground = false
         hasVerticalScroller = true; autohidesScrollers = true
+        scrollerStyle = .overlay
         hasHorizontalScroller = false
         textView.isRichText = false; textView.isEditable = true; textView.isSelectable = true
         textView.allowsUndo = true; textView.drawsBackground = false
@@ -53,7 +55,7 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         textView.alignment = .center
         textView.string = text
         textView.setAccessibilityIdentifier(identifier)
-        textView.setAccessibilityLabel("Edit text on canvas")
+        textView.setAccessibilityLabel(L10n.text("Edit text on canvas"))
         textView.toolTip = "Click outside or press Command-Return to save. Escape cancels."
         textView.finishEditing = { [weak self] save in self?.finish(save: save) }
         documentView = textView
@@ -63,7 +65,9 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
     }
     required init?(coder: NSCoder) { nil }
 
-    func configure(scale: CGFloat, textStyle: TextStyle? = nil) {
+    func configure(scale: CGFloat, textStyle: TextStyle? = nil,
+                   horizontal: FrameTextHorizontalAlignment = .center,
+                   vertical: FrameTextVerticalAlignment = .center) {
         let scale = max(0.01, scale)
         if self.scale != scale || self.textStyle != textStyle || textView.font == nil {
             self.scale = scale
@@ -71,6 +75,24 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
             textView.font = TextStyleResolver.nativeFont(textStyle, size: 16, scale: scale)
             textView.textColor = .labelColor
         }
+        let alignment = FrameTextLayout.paragraphAlignment(horizontal)
+        if textView.alignment != alignment {
+            let selectedRanges = textView.selectedRanges
+            let undo = textView.undoManager
+            undo?.disableUndoRegistration()
+            textView.alignment = alignment
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = alignment
+            paragraph.lineBreakMode = .byWordWrapping
+            textView.textStorage?.addAttribute(.paragraphStyle, value: paragraph,
+                range: NSRange(location: 0, length: textView.string.utf16.count))
+            textView.typingAttributes[.paragraphStyle] = paragraph
+            textView.selectedRanges = selectedRanges
+            undo?.enableUndoRegistration()
+        }
+        verticalAlignment = vertical
+        textView.setAccessibilityLabel(L10n.text("Edit text on canvas"))
+        textView.toolTip = L10n.text("Click outside or press Command-Return to save. Escape cancels.")
         layoutText()
     }
     func focusAndSelectAll() {
@@ -83,7 +105,10 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         closed = true; finished(save)
     }
     func textDidChange(_ notification: Notification) { layoutText() }
-    func textDidEndEditing(_ notification: Notification) { finish(save: true) }
+    func textDidEndEditing(_ notification: Notification) {
+        guard !textView.hasMarkedText() else { return }
+        finish(save: true)
+    }
     override func layout() { super.layout(); layoutText() }
 
     private func layoutText() {
@@ -91,14 +116,23 @@ final class CanvasInlineTextEditor: NSScrollView, NSTextViewDelegate {
         layingOutText = true
         defer { layingOutText = false }
         let inset = 16 * scale
-        textView.textContainerInset = NSSize(width: inset, height: 12 * scale)
-        container.containerSize = NSSize(width: max(1, contentSize.width - inset * 2), height: .greatestFiniteMagnitude)
+        // Changing the inset twice per refresh leaves NSTextView's cached
+        // insertion geometry out of sync, particularly after refocusing.
+        let viewport = contentSize
+        if textView.textContainerInset.width != inset { textView.textContainerInset.width = inset }
+        container.containerSize = NSSize(width: max(1, viewport.width - inset * 2), height: .greatestFiniteMagnitude)
         manager.ensureLayout(for: container)
-        let usedHeight = max(textView.font?.pointSize ?? 16 * scale, manager.usedRect(for: container).height)
-        let verticalInset = max(12 * scale, (contentSize.height - usedHeight) / 2)
-        textView.textContainerInset.height = verticalInset
-        let documentHeight = max(contentSize.height, usedHeight + verticalInset * 2)
-        let size = NSSize(width: contentSize.width, height: documentHeight)
+        let usedHeight = max(textView.font?.pointSize ?? 16 * scale, max(manager.usedRect(for: container).maxY, manager.extraLineFragmentRect.maxY))
+        let verticalInset = FrameTextLayout.verticalInset(verticalAlignment,
+            availableHeight: viewport.height, textHeight: usedHeight, minimum: 12 * scale)
+        if textView.textContainerInset.height != verticalInset { textView.textContainerInset.height = verticalInset }
+        let documentHeight = max(viewport.height, usedHeight + verticalInset + 12 * scale)
+        let size = NSSize(width: viewport.width, height: documentHeight)
         if textView.frame.size != size { textView.setFrameSize(size) }
+        if documentHeight <= viewport.height + 0.5, contentView.bounds.origin != .zero {
+            contentView.scroll(to: .zero); reflectScrolledClipView(contentView)
+        }
+        textView.needsDisplay = true
+        textView.updateInsertionPointStateAndRestartTimer(true)
     }
 }

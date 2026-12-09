@@ -4,6 +4,7 @@ import SwiftUI
 
 /// Uses the live draft and native card layout, never a bitmap or saved model.
 struct CardEditorPreview: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let card: ClueCard
     let assets: AssetRepository
     let linkPreviews: LinkPreviewStore?
@@ -30,7 +31,7 @@ struct CardEditorPreview: View {
         VStack(spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    Text("Preview").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                    Text(L10n.text("Preview")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                     Spacer(minLength: 2)
                     scalePicker
                 }
@@ -65,8 +66,8 @@ struct CardEditorPreview: View {
     }
 
     private var scalePicker: some View {
-        Picker("Preview scale", selection: $scaleMode) {
-            Text("Fit").tag(ScaleMode.fit)
+        Picker(L10n.text("Preview scale"), selection: $scaleMode) {
+            Text(L10n.text("Fit")).tag(ScaleMode.fit)
             Text("100%").tag(ScaleMode.actual)
         }.pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 105)
             .accessibilityIdentifier("clue-map-editor-preview-scale")

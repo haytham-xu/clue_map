@@ -29,7 +29,18 @@ public struct CanvasElementGeometry: Equatable, Sendable {
 }
 
 public enum ContentKind: String, Codable, CaseIterable, Sendable {
-    case text, markdown, link, image, video
+    case text, markdown, code, link, image, video
+
+    public var displayName: String {
+        switch self {
+        case .text: "Text"
+        case .markdown: "Markdown"
+        case .code: "Code"
+        case .link: "Link"
+        case .image: "Image"
+        case .video: "Video"
+        }
+    }
 }
 
 public enum LinkDisplayMode: String, Codable, CaseIterable, Sendable {
@@ -131,7 +142,9 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
 public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public static let defaultWidth: Double = 320
     public static let widthRange: ClosedRange<Double> = Double.leastNormalMagnitude...1200
-    public static let heightRange: ClosedRange<Double> = 44...1600
+    // Natural full-content shells can exceed the former manual-size limit.
+    // Linked Cards must be able to persist that exact rendered height.
+    public static let heightRange: ClosedRange<Double> = 44...1_000_000
 
     public var id: UUID
     public var header: String
@@ -341,6 +354,20 @@ public enum FrameTitlePlacement: String, Codable, CaseIterable, Sendable {
 }
 
 /// A connectable classification shape, optionally filled or text-only.
+public enum FrameTextHorizontalAlignment: String, Codable, CaseIterable, Sendable {
+    case left, center, right
+    public var displayName: String {
+        switch self { case .left: "Left"; case .center: "Center"; case .right: "Right" }
+    }
+}
+
+public enum FrameTextVerticalAlignment: String, Codable, CaseIterable, Sendable {
+    case top, center, bottom
+    public var displayName: String {
+        switch self { case .top: "Top"; case .center: "Center"; case .bottom: "Bottom" }
+    }
+}
+
 public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public static let defaultWidth: Double = 640
     public static let defaultHeight: Double = 400
@@ -361,6 +388,8 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var titlePlacement: FrameTitlePlacement
     public var titleTextStyle: TextStyle?
     public var textStyle: TextStyle?
+    public var textHorizontalAlignment: FrameTextHorizontalAlignment
+    public var textVerticalAlignment: FrameTextVerticalAlignment
 
     public init(id: UUID = UUID(), title: String = "", position: MapPoint = MapPoint(),
                 width: Double = ClueFrame.defaultWidth, height: Double = ClueFrame.defaultHeight,
@@ -368,7 +397,9 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
                 shape: FrameShape = .rectangle, text: String = "",
                 fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15,
                 titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside,
-                titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil, cornerRadius: Double = 18) {
+                titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil, cornerRadius: Double = 18,
+                textHorizontalAlignment: FrameTextHorizontalAlignment = .center,
+                textVerticalAlignment: FrameTextVerticalAlignment = .center) {
         self.id = id
         self.title = title
         self.position = position
@@ -384,11 +415,14 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         self.titlePlacement = titlePlacement
         self.titleTextStyle = titleTextStyle
         self.textStyle = textStyle
+        self.textHorizontalAlignment = textHorizontalAlignment
+        self.textVerticalAlignment = textVerticalAlignment
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity, titlePosition, titlePlacement
         case titleTextStyle, textStyle
+        case textHorizontalAlignment, textVerticalAlignment
         case cornerRadius
     }
 
@@ -409,6 +443,8 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         titlePlacement = try values.decodeIfPresent(FrameTitlePlacement.self, forKey: .titlePlacement) ?? .outside
         titleTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .titleTextStyle)
         textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
+        textHorizontalAlignment = try values.decodeIfPresent(FrameTextHorizontalAlignment.self, forKey: .textHorizontalAlignment) ?? .center
+        textVerticalAlignment = try values.decodeIfPresent(FrameTextVerticalAlignment.self, forKey: .textVerticalAlignment) ?? .center
     }
 
     public var isValid: Bool {
@@ -601,7 +637,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 14
+    public static let currentSchemaVersion = 16
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

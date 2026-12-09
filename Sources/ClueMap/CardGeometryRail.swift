@@ -3,6 +3,7 @@ import SwiftUI
 
 /// Explicit metadata edits stay in the same draft as text until it is saved.
 struct CardGeometryRail: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var session: CardDraftSession
     var compact = false
 
@@ -11,25 +12,25 @@ struct CardGeometryRail: View {
             if compact {
                 Grid(horizontalSpacing: 12, verticalSpacing: 12) {
                     GridRow {
-                        field(.width, title: "Width", value: session.draft.width)
-                        field(.height, title: "Height", value: session.draft.height, automatic: true)
+                        field(.width, title: L10n.text("Width"), value: session.draft.width)
+                        field(.height, title: L10n.text("Height"), value: session.draft.height, automatic: true)
                     }
                     GridRow {
-                        field(.x, title: "X", value: session.draft.position.x)
-                        field(.y, title: "Y", value: session.draft.position.y)
+                        field(.x, title: L10n.text("X"), value: session.draft.position.x)
+                        field(.y, title: L10n.text("Y"), value: session.draft.position.y)
                     }
                 }
             } else {
                 VStack(alignment: .leading, spacing: 22) {
-                    Label("Layout", systemImage: "ruler").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                    Label(L10n.text("Layout"), systemImage: "ruler").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 14) {
-                        field(.width, title: "Width", value: session.draft.width)
-                        field(.height, title: "Height", value: session.draft.height, automatic: true)
+                        field(.width, title: L10n.text("Width"), value: session.draft.width)
+                        field(.height, title: L10n.text("Height"), value: session.draft.height, automatic: true)
                     }
                     Divider()
                     VStack(alignment: .leading, spacing: 14) {
-                        field(.x, title: "X", value: session.draft.position.x)
-                        field(.y, title: "Y", value: session.draft.position.y)
+                        field(.x, title: L10n.text("X"), value: session.draft.position.x)
+                        field(.y, title: L10n.text("Y"), value: session.draft.position.y)
                     }
                     Spacer(minLength: 12)
                 }.padding(.horizontal, 14).padding(.vertical, 20)
@@ -47,6 +48,7 @@ struct CardGeometryRail: View {
 }
 
 private struct GeometryNumberField: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let title: String
     let value: Double?
     let automatic: Bool
@@ -61,15 +63,15 @@ private struct GeometryNumberField: View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.system(size: 10, weight: .medium)).foregroundStyle(.secondary)
             HStack(spacing: 4) {
-                TextField(automatic ? "Auto" : title, text: $text)
+                TextField(automatic ? L10n.text("Auto") : title, text: $text)
                     .font(.system(size: 11)).monospacedDigit().textFieldStyle(.roundedBorder)
                     .focused($focused).accessibilityIdentifier(identifier)
                     .accessibilityLabel(title).onSubmit { finishEditing() }
                 if automatic, value != nil {
                     Button { if apply(nil) { synchronize(nil) } } label: {
                         Image(systemName: "arrow.uturn.backward").font(.system(size: 9))
-                    }.buttonStyle(.borderless).help("Use automatic height")
-                        .accessibilityLabel("Use automatic height")
+                    }.buttonStyle(.borderless).help(L10n.text("Use automatic height"))
+                        .accessibilityLabel(L10n.text("Use automatic height"))
                 }
             }
         }

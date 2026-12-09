@@ -5,6 +5,7 @@ import SwiftUI
 /// A saved preview is native text and a small image; opening the URL belongs
 /// to the browser. Both card sections and the editor share this presentation.
 struct LinkPreviewView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let block: ContentBlock
     let assets: AssetRepository
     @ObservedObject var linkPreviews: LinkPreviewStore
@@ -41,7 +42,7 @@ struct LinkPreviewView: View {
                         HStack(spacing: 6 * scale) {
                             ProgressView().controlSize(.mini).scaleEffect(scale)
                                 .frame(width: 10 * scale, height: 10 * scale)
-                            Text("Loading preview…").font(.system(size: 10 * scale)).foregroundStyle(.secondary)
+                            Text(L10n.text("Loading preview…")).font(.system(size: 10 * scale)).foregroundStyle(.secondary)
                         }
                         .accessibilityIdentifier("clue-map-link-preview-loading-\(block.id.uuidString)")
                     }
@@ -107,7 +108,7 @@ struct LinkPreviewView: View {
                     Image(nsImage: thumbnail).resizable().aspectRatio(contentMode: .fill)
                         .frame(width: 72 * scale, height: 72 * scale)
                         .clipped().clipShape(RoundedRectangle(cornerRadius: 6 * scale))
-                        .accessibilityLabel("Page thumbnail")
+                        .accessibilityLabel(L10n.text("Page thumbnail"))
                         .accessibilityIdentifier("clue-map-link-preview-image-\(block.id.uuidString)")
                 }
             }
@@ -134,6 +135,7 @@ struct LinkPreviewView: View {
 }
 
 struct PlainLinkBlockView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let block: ContentBlock
     let openLink: (String) -> Void
     @Environment(\.clueMapRenderScale) private var scale
@@ -142,7 +144,7 @@ struct PlainLinkBlockView: View {
         Button { openLink(block.url) } label: {
             HStack(alignment: .top, spacing: 8 * scale) {
                 Image(systemName: "link").font(.system(size: 11 * scale)).padding(.top, 2 * scale)
-                Text(block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
+                Text(block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.text("Link") : block.text)
                     .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 12, weight: .medium, scale: scale)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right").font(.system(size: 9 * scale)).foregroundStyle(.tertiary)
@@ -152,6 +154,7 @@ struct PlainLinkBlockView: View {
 }
 
 private struct NativePreviewOpenTarget: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let blockID: UUID
     let label: String
     let action: () -> Void

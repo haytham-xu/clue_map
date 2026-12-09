@@ -11,16 +11,18 @@ public struct FrameGhost: Equatable, Sendable {
 }
 
 public enum FrameGhostGeometry {
-    public static func candidates(around shell: CGRect, occupied: [CGRect], gap: CGFloat = 48) -> [FrameGhost] {
+    public static func candidates(around shell: CGRect, occupied: [CGRect], gap: CGFloat = 48,
+                                  ghostSize: CGSize? = nil) -> [FrameGhost] {
+        let size = ghostSize ?? shell.size
         var result: [FrameGhost] = []
         for side in ConnectionPort.allCases {
             let horizontal = side == .left || side == .right
             let base: CGRect
             switch side {
-            case .top: base = shell.offsetBy(dx: 0, dy: -shell.height - gap)
-            case .right: base = shell.offsetBy(dx: shell.width + gap, dy: 0)
-            case .bottom: base = shell.offsetBy(dx: 0, dy: shell.height + gap)
-            case .left: base = shell.offsetBy(dx: -shell.width - gap, dy: 0)
+            case .top: base = CGRect(x: shell.midX - size.width / 2, y: shell.minY - gap - size.height, width: size.width, height: size.height)
+            case .right: base = CGRect(x: shell.maxX + gap, y: shell.midY - size.height / 2, width: size.width, height: size.height)
+            case .bottom: base = CGRect(x: shell.midX - size.width / 2, y: shell.maxY + gap, width: size.width, height: size.height)
+            case .left: base = CGRect(x: shell.minX - gap - size.width, y: shell.midY - size.height / 2, width: size.width, height: size.height)
             }
             let blockers = occupied.filter {
                 horizontal ? $0.maxX > base.minX && $0.minX < base.maxX

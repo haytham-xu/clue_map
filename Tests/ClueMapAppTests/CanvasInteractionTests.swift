@@ -5,6 +5,149 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct CanvasInteractionTests {
+    @Test func narrowCardGhostCannotCreateTwiceBeforeTheCanvasReceivesItsNewBoard() async throws {
+        let parent = ClueCard(header: "Parent", position: MapPoint(x: 337.76767482649745, y: -36.28515625),
+            width: 142.13137367083075, height: 46, automaticallySizesWidth: false)
+        let neighbor = ClueCard(header: "Neighbor", position: MapPoint(x: 135.1772961963884, y: -36.28515625),
+            width: parent.width, height: 46, automaticallySizesWidth: false)
+        var board = ClueBoard(name: "Narrow cards", cards: [neighbor, parent])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var creations = 0
+        let create: (UUID, MapPoint, CGSize) -> Void = { id, position, size in
+            creations += 1
+            let child = ClueCard(header: "", position: position, width: size.width, height: size.height, automaticallySizesWidth: false)
+            board.cards.append(child)
+            board.connections.append(Connection(a: id, b: child.id, type: .free))
+        }
+        surface.apply(configuration(board, create: create)); try await settle(surface)
+        let canvas = surface.canvas
+        canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: parent.position.x + parent.width / 2, y: -15),
+            surface: surface, window: window))
+        let ghost = try #require(canvas.linkedCardGhostRects(for: parent.id).first { $0.side == .bottom }?.rectangle)
+        let point = CGPoint(x: ghost.midX, y: ghost.midY)
+        for _ in 0..<2 {
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window))
+        }
+        #expect(creations == 1 && board.connections.count == 1)
+        surface.apply(configuration(board, create: create)); try await settle(surface)
+        #expect(canvas.linkedCardGhostRects(for: parent.id).allSatisfy { !$0.rectangle.intersects(ghost) })
+        let sibling = try #require(canvas.linkedCardGhostRects(for: parent.id).first { $0.side == .bottom }?.rectangle)
+        let nextPoint = CGPoint(x: sibling.midX, y: sibling.midY)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: nextPoint, surface: surface, window: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: nextPoint, surface: surface, window: window))
+        #expect(creations == 2 && board.connections.count == 2)
+    }
+
+    @Test func multiSelectionDrawsOnlyTheAggregateOutlineWithoutPerElementHighlights() async throws {
+        let first = ClueCard(header: "First", position: MapPoint(x: -300, y: -100), width: 140, height: 46, automaticallySizesWidth: false)
+        let second = ClueCard(header: "Second", position: MapPoint(x: 0, y: 100), width: 140, height: 46, automaticallySizesWidth: false)
+        let frame = ClueFrame(position: MapPoint(x: 200, y: -200), width: 180, height: 120, fillColor: .accent)
+        let board = ClueBoard(name: "One selection", cards: [first, second], frames: [frame])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        surface.apply(configuration(board)); try await settle(surface)
+        let points = [CGPoint(x: -160, y: -77), CGPoint(x: 70, y: 100), CGPoint(x: 200, y: -140)]
+        let before = try points.map { try pixels(surface.canvas, at: surface.worldToView($0)) }
+        surface.apply(configuration(board, selected: [first.id, second.id, frame.id])); try await settle(surface)
+        #expect(surface.canvas.selectionOutlineBounds == CGRect(x: -300, y: -200, width: 680, height: 346))
+        for (index, point) in points.enumerated() {
+            #expect(try pixels(surface.canvas, at: surface.worldToView(point)) == before[index])
+        }
+        surface.apply(configuration(board, selected: [first.id])); try await settle(surface)
+        #expect(surface.canvas.selectionOutlineBounds == nil)
+        #expect(try pixels(surface.canvas, at: surface.worldToView(points[0])) != before[0])
+    }
+
+    @Test func doubleClickEmptySpaceCreatesOnlyOnReleaseWithoutDraggingOrShift() async throws {
+        let card = ClueCard(header: "Existing", position: MapPoint(x: -80, y: -80), width: 160, height: 100, automaticallySizesWidth: false)
+        let board = ClueBoard(name: "Double-click", cards: [card])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var created: [MapPoint] = []
+        surface.apply(configuration(board, resource: { created.append($0) }))
+        try await settle(surface)
+        let point = CGPoint(x: -400, y: 250)
+        for clicks in [1, 2] {
+            surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window, clicks: clicks))
+            #expect(created.isEmpty)
+            surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window, clicks: clicks))
+        }
+        #expect(created == [MapPoint(x: point.x, y: point.y)])
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window, clicks: 2))
+        let end = CGPoint(x: point.x + 30, y: point.y + 20)
+        surface.canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window, clicks: 2))
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window, clicks: 2))
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, surface: surface, window: window, clicks: 2, flags: .shift))
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, surface: surface, window: window, clicks: 2, flags: .shift))
+        #expect(created.count == 1)
+    }
+
+    @Test func draggingSnapsCardShellAndGroupPeersWithAVisibleTemporaryGuide() async throws {
+        let target = ClueCard(header: "Align to this", position: MapPoint(x: -280, y: -240), width: 160, height: 100, automaticallySizesWidth: false)
+        let card = ClueCard(header: "Moving", position: MapPoint(x: -80, y: 120), width: 160, height: 100, automaticallySizesWidth: false)
+        let frame = ClueFrame(position: MapPoint(x: 120, y: 200), width: 160, height: 100)
+        let board = ClueBoard(name: "Alignment", cards: [target, card], frames: [frame], groups: [ClueGroup(memberIDs: [card.id, frame.id])])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var moves: [([UUID: MapPoint], Bool)] = []
+        surface.apply(configuration(board, move: { moves.append(($0, $1)) }))
+        try await settle(surface)
+        let start = CGPoint(x: -50, y: 135), end = CGPoint(x: -246, y: 165)
+        let sample = surface.worldToView(CGPoint(x: -280, y: 0))
+        let before = try pixels(surface.canvas, at: sample)
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+        surface.canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
+        #expect(surface.canvas.cardBounds[card.id]?.origin == CGPoint(x: -280, y: 150))
+        #expect(surface.canvas.frameBounds[frame.id]?.origin == CGPoint(x: -80, y: 230))
+        #expect(surface.canvas.cardBounds[target.id]?.origin == CGPoint(x: -280, y: -240))
+        #expect(surface.canvas.alignmentGuides.count == 1)
+        #expect(try pixels(surface.canvas, at: sample) != before)
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
+        #expect(surface.canvas.alignmentGuides.isEmpty && moves.filter { $0.1 }.count == 1)
+        #expect(try pixels(surface.canvas, at: sample) == before)
+    }
+
+    @Test func resizingSnapsDraggedEdgeShowsGuideAndOptionBypassesIt() async throws {
+        let target = ClueCard(header: "Target", position: MapPoint(x: 100, y: -220), width: 160, height: 100, automaticallySizesWidth: false)
+        let card = ClueCard(header: "Resize", position: MapPoint(x: -220, y: 120), width: 160, height: 100, automaticallySizesWidth: false)
+        let board = ClueBoard(name: "Resize alignment", cards: [target, card])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var resizes: [(Double, Bool)] = []
+        surface.apply(configuration(board, selected: [card.id], resize: { _, width, _, final in resizes.append((width, final)) }))
+        try await settle(surface)
+        let canvas = surface.canvas
+        let start = try #require(canvas.resizeHandles(for: card.id).first { $0.axis == .width }?.point)
+        let end = CGPoint(x: start.x + 156, y: start.y)
+        let sample = surface.worldToView(CGPoint(x: 100, y: 0))
+        let before = try pixels(canvas, at: sample)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
+        #expect(canvas.cardBounds[card.id]?.width == 320 && canvas.cardBounds[card.id]?.origin == CGPoint(x: -220, y: 120))
+        let during = try pixels(canvas, at: sample)
+        #expect(canvas.alignmentGuides.count == 1 && during != before)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
+        #expect(canvas.alignmentGuides.isEmpty && resizes.filter { $0.1 }.count == 1)
+        #expect(try pixels(canvas, at: sample) == before)
+        surface.apply(configuration(board, selected: [card.id])); try await settle(surface)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window, flags: .option))
+        #expect(canvas.cardBounds[card.id]?.width == 316 && canvas.alignmentGuides.isEmpty)
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window, flags: .option))
+    }
+
+    @Test func canvasCopyShortcutLeavesNativeInlineTextCopyAvailable() async throws {
+        let card = ClueCard(header: "Copy", position: MapPoint(x: -160, y: -60), width: 160, height: 100, automaticallySizesWidth: false)
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var copies = 0
+        surface.apply(configuration(ClueBoard(name: "Clipboard", cards: [card]), selected: [card.id], copy: { copies += 1 }))
+        try await settle(surface)
+        let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+        window.makeFirstResponder(surface.canvas)
+        #expect(surface.canvas.performKeyEquivalent(with: event) && copies == 1)
+        let textView = NSTextView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+        surface.canvas.addSubview(textView); window.makeFirstResponder(textView)
+        _ = surface.canvas.performKeyEquivalent(with: event)
+        #expect(copies == 1)
+    }
     @Test func marqueeMovesSelectedCardsAsOneAbsoluteGesture() async throws {
         let first = ClueCard(header: "First", position: MapPoint(x: -350, y: -150), width: 160, height: 100, automaticallySizesWidth: false)
         let second = ClueCard(header: "Second", position: MapPoint(x: -150, y: -120), width: 160, height: 100, automaticallySizesWidth: false)
@@ -56,7 +199,8 @@ import Testing
         #expect(menu.items.contains { $0.title == "Bring to Front" } && menu.items.contains { $0.title == "Send Backward" })
     }
 
-    @Test func hoverRevealsPortsAndGhostClickCarriesCompactPreviewSize() async throws {
+    @Test(arguments: ConnectionPort.allCases)
+    func hoverRevealsPortsAndGhostClickCarriesParentShellSize(side: ConnectionPort) async throws {
         let card = ClueCard(header: "Parent", position: MapPoint(x: -260, y: -60), width: 220, height: 120, automaticallySizesWidth: false)
         let surface = surface(); let window = window(surface); defer { window.close() }
         var creation: (UUID, MapPoint, CGSize)?
@@ -68,10 +212,15 @@ import Testing
         let canvas = surface.canvas
         canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -150, y: -30), surface: surface, window: window))
         #expect(canvas.hoveredNodeID == card.id && canvas.selectedElementIDs.isEmpty)
-        let ghost = try #require(canvas.linkedCardGhostRect(for: card.id))
-        #expect(ghost.size == CGSize(width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight))
+        let ghosts = canvas.linkedCardGhostRects(for: card.id)
+        #expect(Set(ghosts.map(\.side)) == Set(ConnectionPort.allCases))
+        let ghost = try #require(ghosts.first { $0.side == side }?.rectangle)
+        #expect(ghost.size == canvas.cardBounds[card.id]?.size)
         // Traversing the bridge retains the original ghost without selection.
-        canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -10, y: 0), surface: surface, window: window))
+        let shell = try #require(canvas.cardBounds[card.id])
+        canvas.mouseMoved(with: try mouse(.mouseMoved,
+            at: CGPoint(x: (shell.midX + ghost.midX) / 2, y: (shell.midY + ghost.midY) / 2),
+            surface: surface, window: window))
         #expect(canvas.hoveredNodeID == card.id)
         let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
         canvas.mouseDown(with: try mouse(.leftMouseDown, at: ghostPoint, surface: surface, window: window))
@@ -309,14 +458,16 @@ import Testing
         connect: @escaping (UUID, ConnectionPort, UUID, ConnectionPort) -> Void = { _, _, _, _ in },
         connectFreely: @escaping (UUID, UUID) -> Void = { _, _ in }, type: ConnectionType = .anchored,
         create: @escaping (UUID, MapPoint, CGSize) -> Void = { _, _, _ in }, edit: @escaping (UUID) -> Void = { _ in },
-        resize: @escaping (UUID, Double, Double?, Bool) -> Void = { _, _, _, _ in }, cancelResize: ((UUID) -> Void)? = nil) -> MapCanvasView {
+        resize: @escaping (UUID, Double, Double?, Bool) -> Void = { _, _, _, _ in }, cancelResize: ((UUID) -> Void)? = nil,
+        resource: @escaping (MapPoint) -> Void = { _ in }, copy: @escaping () -> Void = {}) -> MapCanvasView {
         let assets = AssetRepository(directoryURL: FileManager.default.temporaryDirectory)
         return MapCanvasView(board: board, selectedCardID: nil, selectedConnectionID: nil,
             actions: CanvasActions(selectCard: { _ in }, selectConnection: { _ in }, moveCard: { _, _, _ in }, connect: connect,
                 editCard: edit, toggleDetails: { _ in }, deleteSelection: {}, paste: { _ in }, dropFiles: { _, _, _ in },
                 viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, connectFreely: connectFreely,
                 resizeCard: resize, cancelCardResize: cancelResize, selectElements: selection,
-                moveElements: move, createLinkedCardSized: create, groupSelection: {}, ungroupSelection: {}, changeLayer: { _ in }),
+                moveElements: move, createLinkedCardSized: create, groupSelection: {}, ungroupSelection: {}, changeLayer: { _ in },
+                copySelection: copy, createResource: resource),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
                 edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) }, newConnectionType: type,
             selectedElementIDs: selected, editTrigger: trigger)

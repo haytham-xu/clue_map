@@ -134,6 +134,7 @@ struct MarkdownDocument: Equatable, Sendable {
 }
 
 struct MarkdownBlockView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let source: String
     var fontSize: CGFloat = 13
     var scale: CGFloat = 1
@@ -194,5 +195,21 @@ struct MarkdownBlockView: View {
 
     private var codeStyle: TextStyle? {
         textStyle
+    }
+}
+
+/// Code is literal Markdown code content: preserve whitespace and delimiters.
+struct CodeBlockView: View {
+    let source: String
+    var fontSize: CGFloat = 13
+    var scale: CGFloat = 1
+    var textStyle: TextStyle?
+    var body: some View {
+        if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Text(verbatim: source).font(TextStyleResolver.swiftUIFont(textStyle, size: fontSize, scale: scale, monospaced: true))
+                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(8 * scale)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5 * scale))
+        }
     }
 }

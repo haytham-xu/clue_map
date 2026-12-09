@@ -40,4 +40,20 @@ struct FrameGhostGeometryTests {
         #expect(try #require(right.last).rectangle.minY >= 320 + 48)
         #expect(FrameGhostGeometry.candidates(around: shell, occupied: blockers) == ghosts)
     }
+
+    @Test func compactCardGhostsUseTheirOwnSizeAndAvoidExpandedDetails() throws {
+        let parent = CGRect(x: 0, y: 0, width: 220, height: 300)
+        let size = CGSize(width: 320, height: 44)
+        let initial = FrameGhostGeometry.candidates(around: parent, occupied: [], ghostSize: size)
+        #expect(initial.count == 4 && initial.allSatisfy { $0.rectangle.size == size })
+        let top = try #require(initial.first { $0.side == .top }?.rectangle)
+        let left = try #require(initial.first { $0.side == .left }?.rectangle)
+        #expect(top.midX == parent.midX && top.maxY == parent.minY - 48)
+        #expect(left.midY == parent.midY && left.maxX == parent.minX - 48)
+        let details = CGRect(x: 0, y: 320, width: 220, height: 200)
+        let occupied = initial.map(\.rectangle) + [details]
+        let siblings = FrameGhostGeometry.candidates(around: parent, occupied: occupied, ghostSize: size)
+        #expect(siblings.count == 8)
+        #expect(siblings.allSatisfy { ghost in occupied.allSatisfy { !$0.intersects(ghost.rectangle) } })
+    }
 }

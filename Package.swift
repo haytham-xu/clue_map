@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "ClueMap",
+    defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "ClueMapCore", targets: ["ClueMapCore"]),
@@ -10,7 +11,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "ClueMapCore"),
-        .executableTarget(name: "ClueMap", dependencies: ["ClueMapCore"]),
+        .executableTarget(name: "ClueMap", dependencies: ["ClueMapCore"], resources: [.process("Resources")]),
         .testTarget(name: "ClueMapCoreTests", dependencies: ["ClueMapCore"]),
         .testTarget(name: "ClueMapAppTests", dependencies: ["ClueMap", "ClueMapCore"])
     ]

@@ -3,6 +3,7 @@ import ClueMapCore
 import SwiftUI
 
 struct FrameToolbar: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     enum Item: CaseIterable {
         case filledRoundedRectangle, roundedRectangle, ellipse, text
         var shape: FrameShape {
@@ -66,6 +67,10 @@ struct FrameToolbar: NSViewRepresentable {
         context.coordinator.create = create
         stack.spacing = compact ? 2 : 6
         for size in context.coordinator.sizes { size.constant = compact ? 24 : 28 }
+        for (button, item) in zip(context.coordinator.buttons, Item.allCases) {
+            button.toolTip = L10n.text(item.displayName)
+            button.setAccessibilityLabel(L10n.format("Add %@", L10n.text(item.displayName)))
+        }
     }
     @MainActor final class Coordinator: NSObject {
         var create: (Item) -> Void

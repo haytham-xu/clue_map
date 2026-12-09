@@ -2,14 +2,15 @@ import ClueMapCore
 import SwiftUI
 
 struct ReferencesInspector: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("References").font(.system(size: 15, weight: .semibold))
+                Text(L10n.text("References")).font(.system(size: 15, weight: .semibold))
                 Spacer()
                 if !store.isInspectorPinned {
-                    PanelIconButton(symbol: "xmark", label: "Close references", identifier: "clue-map-references-close", action: store.closeReferencesInspector)
+                    PanelIconButton(symbol: "xmark", label: L10n.text("Close references"), identifier: "clue-map-references-close", action: store.closeReferencesInspector)
                         .frame(width: 24, height: 24)
                 }
             }.padding(18)
@@ -18,7 +19,7 @@ struct ReferencesInspector: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         sectionTitle("Board", subtitle: board.name)
-                        TextStyleControls(title: "References font", style: Binding(
+                        TextStyleControls(title: L10n.text("References font"), style: Binding(
                             get: { store.workspace.boards.first { $0.id == board.id }?.referencesTextStyle },
                             set: { store.setBoardReferencesTextStyle(board.id, style: $0) }), defaultSize: 15,
                             identifierPrefix: "clue-map-board-references-font-" + board.id.uuidString)
@@ -28,18 +29,18 @@ struct ReferencesInspector: View {
                             .fixedSize(horizontal: false, vertical: true).padding(8)
                             .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
                         Divider()
-                        Text("Cards").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        Text(L10n.text("Cards")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                         ForEach(board.cards) { card in
                             let reference = NoteID(boardID: board.id, cardID: card.id)
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
-                                    Text(card.header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Untitled note" : card.header)
+                                    Text(card.header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.text("Untitled note") : card.header)
                                         .font(.system(size: 12, weight: .medium)).lineLimit(2)
                                     Spacer()
                                     Button { store.editCard(card.id) } label: { Image(systemName: "square.and.pencil") }
-                                        .buttonStyle(.borderless).help("Edit card")
+                                        .buttonStyle(.borderless).help(L10n.text("Edit card"))
                                 }
-                                TextStyleControls(title: "References font", style: Binding(
+                                TextStyleControls(title: L10n.text("References font"), style: Binding(
                                     get: { store.workspace.boards.first { $0.id == reference.boardID }?.cards.first { $0.id == reference.cardID }?.referencesTextStyle },
                                     set: { store.setCardReferencesTextStyle(reference, style: $0) }), defaultSize: 15,
                                     identifierPrefix: "clue-map-card-references-font-" + card.id.uuidString)

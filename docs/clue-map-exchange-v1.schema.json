@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Clue Map Exchange v1",
+  "description": "AI-to-board interchange, not workspace storage. Import ignores x/y and places a measured batch in empty space. Graph references and aggregate limits are additionally validated by the app.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "version", "nodes"],
+  "properties": {
+    "format": { "const": "clue-map" },
+    "version": { "const": 1 },
+    "board": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": { "$ref": "#/$defs/string" },
+        "references": { "$ref": "#/$defs/string" }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/card" },
+          { "$ref": "#/$defs/shape" },
+          { "$ref": "#/$defs/text" }
+        ]
+      }
+    },
+    "edges": {
+      "type": "array",
+      "maxItems": 300,
+      "items": { "$ref": "#/$defs/edge" }
+    }
+  },
+  "$defs": {
+    "string": { "type": "string", "maxLength": 20000 },
+    "nonempty": { "type": "string", "pattern": "\\S", "maxLength": 20000 },
+    "id": { "type": "string", "pattern": "\\S", "maxLength": 100 },
+    "geometry": {
+      "type": "object",
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "width": { "type": "number", "minimum": 120, "maximum": 800 },
+        "height": { "type": "number", "minimum": 44, "maximum": 1600 },
+        "x": { "type": "number", "minimum": -10000000, "maximum": 10000000 },
+        "y": { "type": "number", "minimum": -10000000, "maximum": 10000000 }
+      },
+      "required": ["id"]
+    },
+    "block": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text"],
+          "properties": {
+            "type": { "enum": ["text", "markdown"] },
+            "text": { "$ref": "#/$defs/nonempty" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "text", "url"],
+          "properties": {
+            "type": { "const": "link" },
+            "text": { "$ref": "#/$defs/nonempty" },
+            "url": {
+              "type": "string",
+              "format": "uri",
+              "pattern": "^[hH][tT][tT][pP][sS]?://[^\\s/@]+([/?#][^\\s]*)?$",
+              "maxLength": 20000
+            }
+          }
+        }
+      ]
+    },
+    "blocks": { "type": "array", "maxItems": 100, "items": { "$ref": "#/$defs/block" } },
+    "card": {
+      "allOf": [{ "$ref": "#/$defs/geometry" }],
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "card" },
+        "title": { "$ref": "#/$defs/string" },
+        "content": { "$ref": "#/$defs/blocks" },
+        "details": { "$ref": "#/$defs/blocks" },
+        "references": { "$ref": "#/$defs/string" },
+        "showInNotes": { "type": "boolean" }
+      },
+      "anyOf": [
+        { "required": ["title"], "properties": { "title": { "pattern": "\\S" } } },
+        { "required": ["content"], "properties": { "content": { "minItems": 1 } } },
+        { "required": ["details"], "properties": { "details": { "minItems": 1 } } }
+      ]
+    },
+    "shape": {
+      "allOf": [{ "$ref": "#/$defs/geometry" }],
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "shape" },
+        "shape": { "enum": ["rectangle", "roundedRectangle", "ellipse", "diamond"] },
+        "text": { "$ref": "#/$defs/string" }
+      }
+    },
+    "text": {
+      "allOf": [{ "$ref": "#/$defs/geometry" }],
+      "type": "object",
+      "unevaluatedProperties": false,
+      "required": ["type", "text"],
+      "properties": {
+        "type": { "const": "text" },
+        "text": { "$ref": "#/$defs/nonempty" }
+      }
+    },
+    "side": { "enum": ["top", "right", "bottom", "left"] },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "from": { "$ref": "#/$defs/id" },
+        "to": { "$ref": "#/$defs/id" },
+        "type": { "enum": ["free", "anchored"] },
+        "fromSide": { "$ref": "#/$defs/side" },
+        "toSide": { "$ref": "#/$defs/side" }
+      },
+      "if": { "anyOf": [{ "required": ["fromSide"] }, { "required": ["toSide"] }] },
+      "then": { "required": ["type"], "properties": { "type": { "const": "anchored" } } }
+    }
+  }
+}

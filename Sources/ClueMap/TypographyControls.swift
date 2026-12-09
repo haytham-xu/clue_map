@@ -48,6 +48,7 @@ extension TextFontWeight {
 }
 
 struct TextStyleControls: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let title: String
     @Binding var style: TextStyle?
     let defaultSize: Double
@@ -57,9 +58,9 @@ struct TextStyleControls: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(title).font(.system(size: 12, weight: .medium))
+                Text(L10n.text(title)).font(.system(size: 12, weight: .medium))
                 Spacer()
-                PanelIconButton(symbol: "arrow.counterclockwise", label: "Reset " + title.lowercased(),
+                PanelIconButton(symbol: "arrow.counterclockwise", label: L10n.text("Reset ") + title.lowercased(),
                     identifier: identifierPrefix + "-reset", enabled: style != nil) { style = nil }
                     .frame(width: 22, height: 22)
             }
@@ -67,12 +68,12 @@ struct TextStyleControls: View {
                 .frame(maxWidth: .infinity).frame(height: 26)
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Size").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(L10n.text("Size")).font(.system(size: 10)).foregroundStyle(.secondary)
                     FontSizeControl(selection: fontSize, identifier: identifierPrefix + "-size")
                         .frame(width: 82, height: 25)
                 }
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Weight").font(.system(size: 10)).foregroundStyle(.secondary)
+                    Text(L10n.text("Weight")).font(.system(size: 10)).foregroundStyle(.secondary)
                     FontWeightControl(selection: fontWeight, identifier: identifierPrefix + "-weight")
                         .frame(maxWidth: .infinity).frame(height: 25)
                 }
@@ -101,6 +102,7 @@ struct TextStyleControls: View {
 }
 
 private struct FontFamilyControl: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var selection: String?
     @Environment(\.isEnabled) private var enabled
     let identifier: String
@@ -117,11 +119,15 @@ private struct FontFamilyControl: NSViewRepresentable {
     }
     func updateNSView(_ control: NSComboBox, context: Context) {
         context.coordinator.selection = $selection
-        let value = selection ?? "System"
+        let system = L10n.text("System")
+        if control.itemObjectValue(at: 0) as? String != system {
+            control.removeItem(at: 0); control.insertItem(withObjectValue: system, at: 0)
+        }
+        let value = selection ?? system
         if control.currentEditor() == nil, control.stringValue != value { control.stringValue = value }
         control.isEnabled = enabled
         control.identifier = NSUserInterfaceItemIdentifier(identifier)
-        control.setAccessibilityIdentifier(identifier); control.setAccessibilityLabel("Font family")
+        control.setAccessibilityIdentifier(identifier); control.setAccessibilityLabel(L10n.text("Font family"))
     }
     @MainActor final class Coordinator: NSObject, NSComboBoxDelegate {
         var selection: Binding<String?>
@@ -129,21 +135,22 @@ private struct FontFamilyControl: NSViewRepresentable {
         func comboBoxSelectionDidChange(_ notification: Notification) {
             guard let control = notification.object as? NSComboBox,
                   let value = control.objectValueOfSelectedItem as? String else { return }
-            selection.wrappedValue = value == "System" ? nil : value
+            selection.wrappedValue = control.indexOfSelectedItem == 0 ? nil : value
         }
         func controlTextDidEndEditing(_ notification: Notification) {
             guard let control = notification.object as? NSComboBox else { return }
             let value = control.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            if value.isEmpty || value.caseInsensitiveCompare("System") == .orderedSame { selection.wrappedValue = nil }
+            if value.isEmpty || AppLocalization.shared.isSystemFontLabel(value) { selection.wrappedValue = nil }
             else if let family = TextStyleResolver.families.first(where: { $0.caseInsensitiveCompare(value) == .orderedSame }) {
                 selection.wrappedValue = family
             }
-            control.stringValue = selection.wrappedValue ?? "System"
+            control.stringValue = selection.wrappedValue ?? L10n.text("System")
         }
     }
 }
 
 private struct FontWeightControl: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var selection: TextFontWeight
     @Environment(\.isEnabled) private var enabled
     let identifier: String
@@ -157,11 +164,14 @@ private struct FontWeightControl: NSViewRepresentable {
         return control
     }
     func updateNSView(_ control: NSPopUpButton, context: Context) {
+        for (index, weight) in TextFontWeight.allCases.enumerated() {
+            control.item(at: index)?.title = L10n.text(weight.displayName)
+        }
         context.coordinator.selection = $selection
         control.selectItem(at: TextFontWeight.allCases.firstIndex(of: selection) ?? 0)
         control.isEnabled = enabled
         control.identifier = NSUserInterfaceItemIdentifier(identifier)
-        control.setAccessibilityIdentifier(identifier); control.setAccessibilityLabel("Font weight")
+        control.setAccessibilityIdentifier(identifier); control.setAccessibilityLabel(L10n.text("Font weight"))
     }
     @MainActor final class Coordinator: NSObject {
         var selection: Binding<TextFontWeight>
@@ -174,6 +184,7 @@ private struct FontWeightControl: NSViewRepresentable {
 }
 
 private struct FontSizeControl: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var selection: Double
     @Environment(\.isEnabled) private var enabled
     let identifier: String
@@ -199,13 +210,13 @@ private struct FontSizeControl: NSViewRepresentable {
         if let field = context.coordinator.field {
             if field.currentEditor() == nil { field.stringValue = context.coordinator.format(selection) }
             field.isEnabled = enabled; field.identifier = NSUserInterfaceItemIdentifier(identifier)
-            field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel("Font size")
+            field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel(L10n.text("Font size"))
         }
         context.coordinator.stepper?.doubleValue = selection
         context.coordinator.stepper?.isEnabled = enabled
         context.coordinator.stepper?.identifier = NSUserInterfaceItemIdentifier(identifier + "-stepper")
         context.coordinator.stepper?.setAccessibilityIdentifier(identifier + "-stepper")
-        context.coordinator.stepper?.setAccessibilityLabel("Adjust font size")
+        context.coordinator.stepper?.setAccessibilityLabel(L10n.text("Adjust font size"))
     }
     @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
         var selection: Binding<Double>
@@ -266,6 +277,7 @@ struct ColorPreset: Identifiable {
 }
 
 struct ColorPresetPicker: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let title: String
     @Binding var selection: Color
     let identifierPrefix: String
@@ -274,11 +286,11 @@ struct ColorPresetPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text(title).font(.system(size: 12, weight: .medium))
+                Text(L10n.text(title)).font(.system(size: 12, weight: .medium))
                 Spacer()
                 Circle().fill(selection).frame(width: 16, height: 16)
                     .overlay(Circle().stroke(Color.primary.opacity(0.15), lineWidth: 1))
-                Text(currentName).font(.system(size: 10)).foregroundStyle(.secondary)
+                Text(L10n.text(currentName)).font(.system(size: 10)).foregroundStyle(.secondary)
             }
             Grid(horizontalSpacing: 6, verticalSpacing: 7) {
                 ForEach(0..<((ColorPreset.common.count + 5) / 6), id: \.self) { row in
@@ -292,20 +304,20 @@ struct ColorPresetPicker: View {
                         .frame(width: 28, height: 28)
                         .accessibilityHidden(true)
                         .overlay(NativePropertyButton(identifier: identifierPrefix + "-" + preset.id,
-                            label: title + " " + preset.name, selected: selected) { selection = Color(nsColor: preset.color) })
+                            label: title + " " + L10n.text(preset.name), selected: selected) { selection = Color(nsColor: preset.color) })
                         }
                     }
                 }
             }
             HStack(spacing: 6) {
-                NativePropertyButton(identifier: identifierPrefix + "-advanced", label: "Advanced " + title.lowercased(),
+                NativePropertyButton(identifier: identifierPrefix + "-advanced", label: L10n.text("Advanced ") + title.lowercased(),
                     selected: advanced) { advanced.toggle() }.frame(width: 17, height: 17)
                     .overlay(Image(systemName: advanced ? "chevron.down" : "chevron.right").font(.system(size: 9)).allowsHitTesting(false))
-                Text("Advanced color").font(.system(size: 11)).foregroundStyle(.secondary)
+                Text(L10n.text("Advanced color")).font(.system(size: 11)).foregroundStyle(.secondary)
                     .onTapGesture { advanced.toggle() }
             }
             if advanced {
-                ColorPicker("Custom color", selection: $selection, supportsOpacity: false)
+                ColorPicker(L10n.text("Custom color"), selection: $selection, supportsOpacity: false)
                     .font(.system(size: 12)).accessibilityIdentifier(identifierPrefix + "-custom")
             }
         }.accessibilityIdentifier(identifierPrefix)

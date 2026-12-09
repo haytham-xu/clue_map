@@ -18,7 +18,7 @@ Source: [haytham-xu/clue_map](https://github.com/haytham-xu/clue_map). Licensed 
 | **Sources beside the reasoning** | Keep Board and Card References separate from visible content. Choose compact links or cached metadata previews; refresh keeps the last successful preview if a fetch fails. |
 | **Native editing and local storage** | Double-click Cards for an autosaving edit/preview popup; edit filled shapes and Text directly on the canvas. Use temporary or pinned properties, Undo/Redo, versioned workspace storage and managed media copies. |
 
-Clue Map is a local visual research and note-taking tool, not an automatic tree-layout mind mapper. Cloud sync, real-time collaboration and general-purpose import/export are not currently provided. Link-preview fetching and opening external links use the network; local editing does not require it.
+Clue Map is a local visual research and note-taking tool, not an automatic tree-layout mind mapper. Cloud sync, real-time collaboration, general-purpose export and third-party canvas imports are not currently provided. AI-generated boards can be imported using [Clue Map Exchange v1](#ai-board-import--copy-ready-specification). Link-preview fetching and opening external links use the network; local editing does not require it.
 
 ## See it in use
 
@@ -68,6 +68,132 @@ cp -R examples/showcase/. "$PROFILE/"
 
 Edits affect only that temporary copy. This is a ready-to-open workspace profile, not an in-app import format. The samples are not installed into existing user workspaces.
 
+## AI board import — copy-ready specification
+
+Ask an AI to research a topic, then turn its answer into **editable native Cards, shapes, Text and connections**, rather than a screenshot. Clue Map Exchange v1 is a public input contract, separate from the internal workspace schema. It is not JSON Canvas; `.canvas` interoperability is not implemented in this version.
+
+### Paste content or choose a file
+
+1. Open the destination Board in **Canvas**.
+2. Click **Import AI Board** (the down-arrow import icon), or choose **Board > Import AI Board…**.
+3. Paste/type the JSON into the input area, use **Paste Clipboard**, or choose a UTF-8 `.json` / text file with **Choose JSON File…**. Files load into the same editable input area for inspection.
+4. Click **Import into Board**. Validation errors leave the input open and import nothing.
+
+Both entry points use the same parser. A single `json` code fence is accepted, but surrounding prose is not. Regular Command-V retains its existing text/media-paste behavior; structured imports use the dedicated entry point.
+
+**Placement:** imported `x` and `y` values are reserved hints and ignored. Clue Map measures native content, lays out the new batch in input order with up to three columns, and places it to the right of all existing Card/shape bounds, including the horizontal extent of expanded Details. It never relocates existing elements. Imported Cards have natural content height; optional height is a minimum, not a crop. Shape/Text height grows to fit its text. The viewport reveals the first imported item, and the batch is selected for adjustment. One Undo/Redo removes/restores the batch, connections and appended Board References together.
+
+The destination Board is captured when the dialog opens. If it is no longer active, the import is rejected rather than sent elsewhere. The existing Board name is preserved: imported `board.title` and `board.references` are appended to Board References. Source node IDs are local to the JSON; fresh internal IDs are generated on every import, so the same document can be imported repeatedly.
+
+### Give this block to your AI
+
+Copy the **entire block below** into the AI conversation along with your research request. It is self-contained; the AI does not need access to this repository.
+
+```text
+Generate a Clue Map Exchange v1 JSON document for my research request.
+Return exactly one JSON object. Do not include surrounding explanation.
+Use the language requested for my research; do not translate source titles unnecessarily.
+
+RESEARCH QUALITY
+- Distinguish verified facts, interpretations, hypotheses and open questions.
+- Do not invent citations, quotations, authors, dates or URLs.
+- Put real source URLs and provenance in Card references and/or named link blocks.
+- If you cannot verify a claim or access sources, say so explicitly.
+- Use concise Card titles and readable, focused content. Put supporting material in details.
+
+DOCUMENT
+{
+  "format": "clue-map",
+  "version": 1,
+  "board": { "title": "Research topic", "references": "Scope and source limitations" },
+  "nodes": [ ... ],
+  "edges": [ ... ]
+}
+format, version and nodes are required. board and edges are optional.
+board accepts only optional title and references strings.
+
+NODES
+Each node has a unique nonempty string id (at most 100 characters).
+Use simple IDs such as question, finding-1, source-1; do not generate UUIDs.
+Choose exactly one of these node types:
+
+1. Card:
+{
+  "id": "finding-1",
+  "type": "card",
+  "title": "A concise finding",
+  "content": [
+    { "type": "markdown", "text": "**Finding:** explain it, with appropriate uncertainty." },
+    { "type": "link", "text": "Actual source title", "url": "https://example.com/source#section" }
+  ],
+  "details": [
+    { "type": "text", "text": "Supporting context and limitations." }
+  ],
+  "references": "Source attribution and verification status.",
+  "showInNotes": true
+}
+Only id and type are always required, but a Card must have a nonblank title,
+at least one content block, or at least one details block.
+title, content, details, references and showInNotes are optional.
+showInNotes defaults to false. Only explicitly opted-in Cards appear in Notes.
+Content and Details are ordered arrays of blocks:
+- {"type":"text","text":"Literal text; Markdown characters are not formatted."}
+- {"type":"markdown","text":"## Heading\n\n- An item\n- Another item"}
+- {"type":"link","text":"Display name","url":"https://example.com/page#section"}
+Block text must be nonblank. A link needs a real http/https URL with no
+embedded credentials or whitespace. Only link blocks may have url.
+The example.com URL above illustrates syntax; do not cite it as research evidence.
+
+2. Filled shape:
+{"id":"next-step","type":"shape","shape":"roundedRectangle","text":"Validate the finding"}
+shape is optional and defaults to roundedRectangle.
+Other supported shapes: rectangle, ellipse, diamond.
+text is optional and may be empty. Shapes have no separate title or Notes status.
+
+3. Standalone Text:
+{"id":"context","type":"text","text":"A short annotation"}
+text is required and nonblank. It is literal text, not Markdown.
+
+OPTIONAL GEOMETRY
+All node types may include width (120..800) and height (44..1600).
+Omit them unless needed. Content can grow taller than a requested height.
+Optional x and y must be finite numbers between -10000000 and 10000000,
+but Clue Map ignores them on import and places the batch in empty space.
+Do not spend effort calculating coordinates. Node array order controls reading order.
+
+CONNECTIONS
+{"from":"question","to":"finding-1"}
+Default type is free: floating endpoints, with obstacle-aware routing.
+To choose fixed sides:
+{"from":"finding-1","to":"next-step","type":"anchored","fromSide":"right","toSide":"left"}
+Sides: top, right, bottom, left. Only anchored edges accept sides.
+Omitted anchored sides default to right for fromSide and left for toSide.
+from and to must reference different node IDs in this document.
+An edge may have an optional unique nonblank id (at most 100 characters).
+Edges are unlabeled and do not imply hierarchy or semantic direction.
+Explain relationship meaning in the Cards, not a label field.
+
+LIMITS AND SAFETY
+- 1..100 nodes, 0..300 edges, at most 100 blocks per Content/Details section.
+- At most 20000 characters per string, and 200000 characters across node
+  titles, text, references, block text and link URLs combined.
+- The entire UTF-8 input must be no more than 2000000 bytes.
+- Omit unused optional fields; do not use null.
+- Do not add fields beyond those described here.
+- No images, video, local file paths, asset IDs, HTML embeds, scripts,
+  groups, styles, edge labels or external-node references in v1.
+- Import does not download assets or fetch link previews.
+- The document only adds a new batch; it cannot update or delete existing data.
+```
+
+### Machine-readable schema and working example
+
+- [JSON Schema, Draft 2020-12](docs/clue-map-exchange-v1.schema.json) defines the structural contract. The app additionally checks graph ID uniqueness, endpoint existence, URL validity and aggregate limits.
+- [Complete example input](examples/ai-research.clue-map.json) is ready to copy or select in the import dialog. It creates three Cards, a filled shape, standalone Text and four connections; its writing is explicitly illustrative rather than fabricated research.
+- Unknown fields, unsupported versions/types, bad links, duplicate IDs, self-links and dangling connections reject the **whole batch**, with an error. There is no partial-success fallback.
+- Import never reads local paths supplied by the JSON, executes embedded code or fetches URLs. Named links retain their original fragments and open only when clicked.
+- Existing user-authored text is not translated. Exchange content may use any language.
+
 ## Workspace
 
 Switch between the centered, side-by-side **Canvas** and **Notes** buttons below Clue Map in the left sidebar, or with Command-1 / Command-2. The collapsed sidebar keeps both mode icons in one row. Both pages use the same cards.
@@ -75,6 +201,14 @@ Switch between the centered, side-by-side **Canvas** and **Notes** buttons below
 - Create and switch between separate boards. Clicking a board selects it. Its trailing ellipsis offers Rename and References. Rename opens an inline field; Return or clicking outside saves, and Escape cancels.
 - Cards display only populated title, content and details sections. Content and details support ordered text, Markdown, links, images and videos. Markdown renders headings, emphasis, links, lists, quotes, fenced code and separators; Text preserves literal content.
 - Adding media creates a compact card without a title or details. Single-click selects Canvas elements. Double-click a Card for an autosaving popup with editing on the left and a live Card preview on the right, without Done or Cancel. Card Layout lives only in the right properties panel. Double-click filled Frames and standalone Text to edit their text directly on the Canvas. Right-click always opens the actions menu, including Open properties, layer and group commands. Settings no longer offers click-trigger preferences; old stored values do not change these interactions. Pending imports finish even if an editor closes. Notes retains its inline editing and document preview.
+- Select a Card and use **Command-C / Command-V** to duplicate its full content, styles, References, Notes status, disclosure and width/height policies. Selection copies also retain relative geometry, shapes, groups, layer order and internal connections, with fresh identities. Native text selections keep ordinary text copy/paste. A paste is one Undo action.
+- Double-click empty Canvas space to create a resource at that location. **Settings > Canvas > Double-click empty space creates** chooses Card, Text or a shape; the default is Card. Dragging, Shift-clicking and clicking existing elements keep their normal behavior.
+- **Settings > Language** switches the interface and native app menus live between English (default) and Chinese. Saved Board names, Card content, References and Frame text stay as authored; switching languages keeps active drafts and native text selection.
+- **Settings > Card defaults** sets the width and optional manual height for new Cards and Notes. Editing default width opts out of automatic growth; enable **Automatically grow width** to retain adaptive sizing. **Automatic height** keeps the full Content visible. Existing and copied Cards retain their geometry, and standalone media imports keep their compact sizing.
+- Text and shape body text offer **Horizontal** (Left / Center / Right) and **Vertical** (Top / Center / Bottom) position controls. Alignment updates canvas rendering and inline editing live and persists with the document; it does not change connection bounds or Frame name placement.
+- Newly created Cards, Text and shapes appear above existing Canvas elements. Previous elements keep their relative order, and Undo restores the prior layer placement.
+- **Title font** starts collapsed in Card editors. Expand it to adjust typography; opening the controls does not change inherited styles.
+- Drag Cards near another Card's left/center/right or top/center/bottom alignment to snap into place. A dashed guide appears while aligned and disappears on release. Groups and multi-selection move by one common delta. The six-point screen threshold stays consistent across zoom; hold Option to move without snapping. Expanded Details do not participate in alignment.
 - Images do not open on click and have no filename/caption row. Links show their display name only. Video plays inline with native controls; local MP4/MOV and other native-supported codecs are accepted, without autoplay.
 - Drag any card’s bottom-right grip to resize directly. Selected cards also expose right-edge and bottom-edge handles. Escape restores the starting size and automatic-width policy; Undo reverses one resize gesture. Single media scales to fit. Text and Markdown Content remain complete, with height growing as needed and no internal Content scrollbar. Headers keep a stable minimum height, and extra manual height stays before the Details row so it remains at the bottom.
 - Card Layout in the right Canvas inspector edits Width, Height, X and Y; Notes keeps its left Layout rail. Clearing Height returns to natural height. New cards automatically grow wider for longer Content, up to a readable column width. Dragging or entering Width keeps that manual width; tiny positive widths remain supported. Only explicitly edited geometry fields are saved.
@@ -82,9 +216,9 @@ Switch between the centered, side-by-side **Canvas** and **Notes** buttons below
 - Collapse the left sidebar to a persistent icon rail. Board icons keep their names in tooltips.
 - All Canvas inspectors use the same 360-point width, so switching between Cards, Shapes, Text, connections and References keeps the same canvas area and camera center. The right panel disappears completely when closed.
 
-Drag a rectangle over empty canvas space to select multiple elements; drag any selected member to move them together. The selection has one bottom-right grip that resizes all selected Cards and Frames together, adjusting positions and dimensions from their captured starting bounds. One Undo reverses the entire resize; Escape restores the original geometry and automatic-width policy. Shift adds or removes selection. Right click offers **Group** and **Ungroup**. Grouped elements move together and each movement is one Undo action.
+Drag a rectangle over empty canvas space to select multiple elements; drag any selected member to move them together. Multi-selection uses one shared outline, without separate outlines around each selected element. The selection has one bottom-right grip that resizes all selected Cards and Frames together, adjusting positions and dimensions from their captured starting bounds. One Undo reverses the entire resize; Escape restores the original geometry and automatic-width policy. Shift adds or removes selection. Right click offers **Group** and **Ungroup**. Grouped elements move together and each movement is one Undo action.
 
-Hover a card to reveal its four connection dots and a compact connected ghost. Clicking opens a new Card popup with natural dimensions. Existing Content and Details sections each start with one empty block matching the parent's first block type. The parent title is a gray hint that disappears on first Title focus and is never saved as the child title. No parent text, URLs or media are copied. Empty media blocks provide Choose controls that fill their existing slot. Undo removes the created card and Free connection together.
+Hover a card to reveal its four connection dots and connected ghosts matching its rendered base shell above, below, left and right. Occupied directions offer further sibling slots around the original parent, skipping existing Cards, shapes and expanded Details. Creating a linked Card preserves the camera and properties panel visibility. Clicking opens a new Card popup with the exact preview dimensions, excluding expanded Details. Existing Content and Details sections each start with one empty block matching the parent's first block type. The parent title is a gray hint that disappears on first Title focus and is never saved as the child title. No parent text, URLs or media are copied. Empty media blocks provide Choose controls that fill their existing slot. Undo removes the created card and Free connection together.
 
 ## References and frames
 
@@ -162,13 +296,19 @@ Requires macOS 14+ and Swift 6 with a macOS SDK.
     scripts/build-app.sh
     open "dist/Clue Map.app"
 
-The script accepts an output directory and ad hoc signs an app for the current architecture. CLUE_MAP_BUILD_BUFFER controls intermediate icon resources; CLUE_MAP_TEST_ROOT controls test assets.
+The script always replaces `dist/Clue Map.app` and ad hoc signs an app for the current architecture. CLUE_MAP_BUILD_BUFFER controls intermediate icon resources; CLUE_MAP_TEST_ROOT controls test assets.
 
 Opt-in native integration tests require isolated directories:
 
     "dist/Clue Map.app/Contents/MacOS/ClueMap" --smoke-test --data-dir ./test-data --report-dir ./test-report
 
 Use fresh temporary profiles. --demo seeds only empty profiles. --data-dir or CLUE_MAP_DATA_DIR overrides the normal system Application Support location.
+
+For the AI import flow, add `--smoke-test-exchange --exchange-file examples/ai-research.clue-map.json`
+and either `--exchange-manual-picker` (select that file in the native chooser) or
+`--exchange-skip-picker` (exercise chooser cancellation and clipboard import instead).
+The JSON report records `nativeFileSelection: false` when selection was skipped; a passing
+clipboard check does not claim that manual file selection was verified.
 
 ### Regenerate the examples and screenshots
 
@@ -188,4 +328,6 @@ The first command creates the three Boards and their managed image. The second r
 
 ClueMapCore owns models, storage, images and routing. ClueMap owns native UI, camera, input, live editing and board-specific undo. Decode, route search and writes stay off the main actor; paint-only edits reuse geometry.
 
-Schema 14 reads versions 1–13 and adds per-Frame corner radius, defaulting to the previous 18 points when absent. Existing documents retain their section-specific typography, original default fonts and Frame name position/placement, Note opt-in, Markdown, shape fills/text, layer order, groups, References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+Schema 16 reads versions 1–15, adds literal Code blocks and preserves horizontal and vertical Frame/Text body alignment, preserving the previous centered presentation when absent. Per-Frame corner radius retains its previous 18-point fallback. Existing documents retain their section-specific typography, original default fonts and Frame name position/placement, Note opt-in, Markdown, shape fills/text, layer order, groups, References and workspace mode. Notes references the existing Card identities and content; no separate note copies are created. Link modes, card sizing, Free guides, video blocks and relationships are preserved. Preview snapshots and small managed covers remain separate from workspace edits. Migration remains in memory until save. Corrupt, unsupported and externally changed files are preserved.
+
+Card Content/Details blocks can switch type without losing their source, URL or managed asset. Native block editors grow to the configurable maximum height before scrolling. Title and block font controls start collapsed, with toggles at the right of their header rows. Card sections show their headings and insertion controls without redundant instructional captions. Linked Card ghosts match the parent’s actual base shell dimensions; repeat clicks cannot activate a consumed ghost before the new Card reaches the canvas. Dragging resize handles snaps active edges to nearby Card/Shape alignment guides; hold Option to bypass snapping.

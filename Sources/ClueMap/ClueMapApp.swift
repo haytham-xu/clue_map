@@ -45,6 +45,7 @@ struct ClueMapApp: App {
     var body: some Scene {
         Window("Clue Map", id: "main") {
             MainView(store: store)
+                .environment(\.locale, store.language.locale)
                 .tint(MapTheme.accent)
                 .onAppear { delegate.store = store }
                 .task {
@@ -59,37 +60,40 @@ struct ClueMapApp: App {
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button(store.mode == .notes ? "New Note" : "New Card") { store.createAndEditCard() }
+                Button(store.mode == .notes ? L10n.text("New Note") : L10n.text("New Card")) { store.createAndEditCard() }
                     .keyboardShortcut("n").disabled(!store.isReady)
-                Button(store.mode == .notes ? "New Folder" : "New Board") { store.createBoard(name: store.mode == .notes ? "New Folder" : "New Board") }
+                Button(store.mode == .notes ? L10n.text("New Folder") : L10n.text("New Board")) { store.createBoard(name: L10n.text(store.mode == .notes ? "New Folder" : "New Board")) }
                     .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!store.isReady)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { store.undo() }.keyboardShortcut("z")
-                Button("Redo") { store.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
+                Button(L10n.text("Undo")) { store.undo() }.keyboardShortcut("z")
+                Button(L10n.text("Redo")) { store.redo() }.keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
-                Button(store.mode == .notes ? "Paste as new note" : "Paste as new card") { store.paste(at: store.visibleCenter) }
+                Button(store.mode == .notes ? L10n.text("Paste as new note") : L10n.text("Paste as new card")) { store.paste(at: store.visibleCenter) }
                     .keyboardShortcut("v", modifiers: [.command, .shift]).disabled(!store.isReady)
             }
-            CommandMenu("View") {
-                Button("Canvas") { store.setMode(.whiteboard) }.keyboardShortcut("1")
-                Button("Notes") { store.setMode(.notes) }.keyboardShortcut("2")
+            CommandGroup(after: .toolbar) {
+                Button(L10n.text("Canvas")) { store.setMode(.whiteboard) }.keyboardShortcut("1")
+                Button(L10n.text("Notes")) { store.setMode(.notes) }.keyboardShortcut("2")
             }
-            CommandMenu("Board") {
+            CommandMenu(L10n.text("Board")) {
                 if store.mode == .whiteboard {
-                    Button("Edit selected card") { if let id = store.selectedCardID { store.editCard(id) } }
+                    Button(L10n.text("Import AI Board…")) { store.beginBoardImport() }
+                        .disabled(!store.isReady || store.isClosing || store.boardImportRequest != nil)
+                    Divider()
+                    Button(L10n.text("Edit selected card")) { if let id = store.selectedCardID { store.editCard(id) } }
                         .disabled(store.selectedCardID == nil || store.editor != nil)
                 } else {
-                    Button("Show note in Canvas") { if let ref = store.selectedNote { store.showNoteInWhiteboard(ref) } }
+                    Button(L10n.text("Show note in Canvas")) { if let ref = store.selectedNote { store.showNoteInWhiteboard(ref) } }
                         .disabled(store.selectedNote == nil)
                 }
-                Button(store.mode == .notes ? "Delete selected note" : "Delete selected") { store.deleteSelection() }
+                Button(store.mode == .notes ? L10n.text("Delete selected note") : L10n.text("Delete selected")) { store.deleteSelection() }
                     .disabled(store.mode == .notes ? store.selectedNote == nil :
                         (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil))
             }
         }
-        Settings { SettingsView(store: store).tint(MapTheme.accent) }
+        Settings { SettingsView(store: store).tint(MapTheme.accent).environment(\.locale, store.language.locale) }
     }
 }
 

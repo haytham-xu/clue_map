@@ -31,7 +31,7 @@ struct FrameCornerRadiusTests {
         try bytes.write(to: file)
         let repository = WorkspaceRepository(directoryURL: directory)
         let loaded = try #require(try await repository.load())
-        #expect(loaded.schemaVersion == 14 && loaded.boards == [board])
+        #expect(loaded.schemaVersion == WorkspaceDocument.currentSchemaVersion && loaded.boards == [board])
         #expect(try Data(contentsOf: file) == bytes)
         try await repository.save(loaded)
         #expect(try await repository.load() == loaded)

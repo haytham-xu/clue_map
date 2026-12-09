@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 struct InlineBoardNameField: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     @Binding var text: String
     let identifier: String
     let commit: () -> Void
@@ -23,7 +24,7 @@ struct InlineBoardNameField: NSViewRepresentable {
         context.coordinator.parent = self
         if field.stringValue != text, field.currentEditor() == nil { field.stringValue = text }
         field.identifier = NSUserInterfaceItemIdentifier(identifier)
-        field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel("Board name")
+        field.setAccessibilityIdentifier(identifier); field.setAccessibilityLabel(L10n.text("Board name"))
         context.coordinator.focus(field)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NameField, context: Context) -> CGSize? {

@@ -83,7 +83,7 @@ public enum NotesProjection {
         let candidates = content.isEmpty ? visibleBlocks(card.details) : content
         let pieces = candidates.compactMap { block -> String? in
             switch block.kind {
-            case .text, .markdown: return nonempty(block.text).map(compact)
+            case .text, .markdown, .code: return nonempty(block.text).map(compact)
             case .link: return nonempty(block.text).map(compact) ?? host(block.url) ?? "Link"
             case .image: return "Image"
             case .video: return "Video"
@@ -95,7 +95,7 @@ public enum NotesProjection {
     private static func searchText(for card: ClueCard) -> String {
         let text = (card.content + card.details).flatMap { block -> [String] in
             switch block.kind {
-            case .text, .markdown: return [block.text]
+            case .text, .markdown, .code: return [block.text]
             case .link: return [block.text, block.url]
             case .image, .video: return []
             }
@@ -106,7 +106,7 @@ public enum NotesProjection {
     private static func visibleBlocks(_ blocks: [ContentBlock]) -> [ContentBlock] {
         blocks.filter { block in
             switch block.kind {
-            case .text, .markdown: nonempty(block.text) != nil
+            case .text, .markdown, .code: nonempty(block.text) != nil
             case .link: nonempty(block.text) != nil || nonempty(block.url) != nil
             case .image, .video: block.assetID != nil
             }

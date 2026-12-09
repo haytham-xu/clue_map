@@ -4,7 +4,7 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct LinkedCardTemplateTests {
-    @Test func templateCopiesOnlyFirstSectionKindsAndNeverParentDataOrDimensions() async throws {
+    @Test func templateCopiesOnlyFirstSectionKindsAndPreviewDimensionsWithoutParentData() async throws {
         let parent = ClueCard(header: "Source title", content: [ContentBlock(kind: .markdown, text: "# Private source"), ContentBlock(kind: .image, assetID: UUID().uuidString + ".png")],
             details: [ContentBlock(kind: .link, text: "A source", url: "https://example.com"), ContentBlock(kind: .text, text: "Extra")],
             width: 700, height: 900, references: "Source references", isNote: true)
@@ -16,8 +16,24 @@ import Testing
             #expect(child.content[0].id != parent.content[0].id && child.details[0].id != parent.details[0].id)
             #expect((child.content + child.details).allSatisfy { $0.text.isEmpty && $0.url.isEmpty && $0.assetID == nil })
             #expect(child.header.isEmpty && child.references.isEmpty && !child.isNote)
-            #expect(child.width == ClueCard.defaultWidth && child.height == nil && child.automaticallySizesWidth)
+            #expect(child.width == 1000 && child.height == 1200 && !child.automaticallySizesWidth)
             #expect(store.editor?.headerPlaceholder == parent.header)
+            #expect(store.currentBoard?.cards.first { $0.id == parent.id } == parent)
+        }
+    }
+
+    @Test func tallerNaturalShellDimensionsPersistAndGlobalDefaultsDoNotResetThem() async throws {
+        let parent = ClueCard(header: "Tall source", content: [ContentBlock(kind: .text, text: String(repeating: "Full content ", count: 800))])
+        try await withStore(parent: parent) { store in
+            store.updateCardPreset { $0.width = 180; $0.height = 80; $0.automaticallySizesWidth = false }
+            store.createLinkedCard(from: parent.id, at: MapPoint(x: 800, y: 50), size: CGSize(width: 640, height: 2200))
+            let child = try #require(store.currentBoard?.cards.first { $0.id != parent.id })
+            store.closeCardPopup()
+            store.updateCardPreset { $0.width = 300; $0.height = nil }
+            await store.flush()
+            let reopened = try await store.repository.load()
+            let saved = reopened?.boards.first?.cards.first { $0.id == child.id }
+            #expect(saved?.width == 640 && saved?.height == 2200 && saved?.automaticallySizesWidth == false)
             #expect(store.currentBoard?.cards.first { $0.id == parent.id } == parent)
         }
     }
@@ -73,7 +89,7 @@ import Testing
         #expect(saved[0].content[0].id == placeholder.id && saved[0].content[0].assetID == "first.png")
     }
 
-    @Test func repurposedMediaSlotDiscardsLateFilesAndStillFinishesSave() throws {
+    @Test func typeChangedMediaSlotRetainsLateAssetWithoutOverwritingText() throws {
         let placeholder = ContentBlock(kind: .video)
         let source = ClueCard(header: "", details: [placeholder])
         var saved: ClueCard?
@@ -84,7 +100,9 @@ import Testing
         session.requestSave()
         session.completeImport([ContentBlock(kind: .video, assetID: "late.mov")], isDetails: true,
             anchor: .after(placeholder.id, in: source.details), replacingBlockID: placeholder.id)
-        #expect(saved?.details == [replacement] && session.importsInFlight == 0)
+        #expect(saved?.details.first?.id == replacement.id && saved?.details.first?.kind == .text)
+        #expect(saved?.details.first?.text == replacement.text && saved?.details.first?.assetID == "late.mov")
+        #expect(session.importsInFlight == 0)
     }
 
     @Test func textCommitUsesItsOwningBoardAndDoesNotResurrectDeletedElements() async throws {

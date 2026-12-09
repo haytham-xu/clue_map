@@ -1,5 +1,22 @@
 import Foundation
 
+enum CanvasCreationKind: String, CaseIterable, Identifiable {
+    case card, filledRoundedRectangle, rectangle, roundedRectangle, ellipse, diamond, text
+    static let preferenceKey = "canvasDoubleClickCreationKind"
+    var id: String { rawValue }
+    var displayName: String {
+        switch self {
+        case .card: "Card"
+        case .filledRoundedRectangle: "Filled Rounded Rectangle"
+        case .rectangle: "Rectangle"
+        case .roundedRectangle: "Rounded Rectangle"
+        case .ellipse: "Ellipse"
+        case .diamond: "Diamond"
+        case .text: "Text"
+        }
+    }
+}
+
 enum CardEditTrigger: String, CaseIterable, Identifiable {
     case singleClick, doubleClick, rightClick
     var id: String { rawValue }

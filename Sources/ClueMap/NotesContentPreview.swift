@@ -5,6 +5,7 @@ import SwiftUI
 /// A reading document over the live draft; canvas dimensions and disclosure
 /// never constrain its text, media, or supporting details.
 struct NotesContentPreview: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let card: ClueCard
     let assets: AssetRepository
     var linkPreviews: LinkPreviewStore? = nil
@@ -21,7 +22,7 @@ struct NotesContentPreview: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Preview").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                Text(L10n.text("Preview")).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
             }.padding(.horizontal, 16).frame(height: 46)
             Divider()
@@ -39,7 +40,7 @@ struct NotesContentPreview: View {
                         if !detailsBlocks.isEmpty {
                             VStack(alignment: .leading, spacing: 18) {
                                 Divider()
-                                Text("Details").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
+                                Text(L10n.text("Details")).font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary)
                                     .accessibilityIdentifier("clue-map-note-preview-details-heading")
                                 documentBlocks(detailsBlocks, readingWidth: readingWidth)
                             }.accessibilityIdentifier("clue-map-note-preview-details")
@@ -73,6 +74,8 @@ struct NotesContentPreview: View {
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         case .markdown:
             MarkdownBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle).foregroundStyle(.primary)
+        case .code:
+            CodeBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
@@ -80,7 +83,7 @@ struct NotesContentPreview: View {
                 Button { openLink(block.url) } label: {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "link").font(.system(size: 13)).padding(.top, 2)
-                        Text(verbatim: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Link" : block.text)
+                        Text(verbatim: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.text("Link") : block.text)
                             .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(.tertiary)
@@ -90,7 +93,7 @@ struct NotesContentPreview: View {
         case .image:
             if let assetID = block.assetID {
                 AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight(for: readingWidth), contentInset: 0)
-                    .allowsHitTesting(false).accessibilityLabel("Image")
+                    .allowsHitTesting(false).accessibilityLabel(L10n.text("Image"))
             }
         case .video:
             if let assetID = block.assetID {

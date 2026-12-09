@@ -26,7 +26,25 @@ final class AppStore: ObservableObject {
     @Published var cardEditTrigger: CardEditTrigger {
         didSet { preferences?.set(cardEditTrigger.rawValue, forKey: CardEditTrigger.preferenceKey) }
     }
+    @Published var canvasCreationKind: CanvasCreationKind {
+        didSet { preferences?.set(canvasCreationKind.rawValue, forKey: CanvasCreationKind.preferenceKey) }
+    }
     @Published private(set) var framePreset = FramePresetSettings()
+    @Published private(set) var cardPreset = CardPresetSettings()
+    @Published var maximumEditorBlockHeight = CardEditorSettings.defaultMaximumHeight {
+        didSet {
+            guard maximumEditorBlockHeight.isFinite, CardEditorSettings.maximumHeightRange.contains(maximumEditorBlockHeight) else {
+                maximumEditorBlockHeight = oldValue; return
+            }
+            preferences?.set(maximumEditorBlockHeight, forKey: CardEditorSettings.maximumHeightKey)
+        }
+    }
+    @Published var language: AppLanguage {
+        didSet {
+            preferences?.set(language.rawValue, forKey: AppLanguage.preferenceKey)
+            AppLocalization.shared.language = language
+        }
+    }
     @Published var newConnectionStyle: ConnectionStyle = .polyline
     @Published var newConnectionType: ConnectionType = .free
     @Published var isSidebarCollapsed = false
@@ -36,6 +54,7 @@ final class AppStore: ObservableObject {
     @Published var isCardInspectorVisible = false
     @Published var isInspectorPinned = false
     @Published var editor: EditorRequest?
+    @Published var boardImportRequest: BoardImportRequest?
     @Published var errorMessage: String?
     @Published private(set) var isReady = false
     @Published private(set) var isClosing = false
@@ -190,6 +209,11 @@ final class AppStore: ObservableObject {
 
     init(directoryURL: URL, previewFetcher: any LinkPreviewFetching = LinkPreviewFetcher(), preferences: UserDefaults? = UserDefaults.standard) {
         self.preferences = preferences
+        let initialLanguage = preferences?.string(forKey: AppLanguage.preferenceKey).flatMap(AppLanguage.init(rawValue:)) ?? .english
+        language = initialLanguage
+        AppLocalization.shared.language = initialLanguage
+        canvasCreationKind = preferences?.string(forKey: CanvasCreationKind.preferenceKey)
+            .flatMap(CanvasCreationKind.init(rawValue:)) ?? .card
         cardEditTrigger = preferences?.string(forKey: CardEditTrigger.preferenceKey).flatMap(CardEditTrigger.init(rawValue:)) ?? .singleClick
         repository = WorkspaceRepository(directoryURL: directoryURL)
         let assetRepository = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
@@ -197,6 +221,12 @@ final class AppStore: ObservableObject {
         linkPreviews = LinkPreviewStore(repository: LinkPreviewRepository(
             directoryURL: directoryURL.appendingPathComponent("LinkPreviews", isDirectory: true),
             assets: assetRepository, fetcher: previewFetcher))
+        if let saved = preferences?.object(forKey: CardEditorSettings.maximumHeightKey) as? Double,
+           saved.isFinite, CardEditorSettings.maximumHeightRange.contains(saved) { maximumEditorBlockHeight = saved }
+        if let data = preferences?.data(forKey: CardPresetSettings.preferenceKey),
+           let saved = try? JSONDecoder().decode(CardPresetSettings.self, from: data), saved.isValid {
+            cardPreset = saved
+        }
         if let data = preferences?.data(forKey: FramePresetSettings.preferenceKey) {
             do {
                 let saved = try JSONDecoder().decode(FramePresetSettings.self, from: data)
@@ -224,6 +254,15 @@ final class AppStore: ObservableObject {
         }
     }
 
+    func updateCardPreset(_ update: (inout CardPresetSettings) -> Void) {
+        var updated = cardPreset
+        update(&updated)
+        guard updated.isValid, updated != cardPreset else { return }
+        guard let data = try? JSONEncoder().encode(updated) else { return }
+        preferences?.set(data, forKey: CardPresetSettings.preferenceKey)
+        cardPreset = updated
+    }
+
     static func defaultDirectory() -> URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
@@ -241,10 +280,10 @@ final class AppStore: ObservableObject {
     func endpointName(_ id: UUID) -> String {
         if let card = currentBoard?.cards.first(where: { $0.id == id }) {
             let title = card.header.trimmingCharacters(in: .whitespacesAndNewlines)
-            return title.isEmpty ? (card.isNote ? "Untitled note" : "Untitled card") : title
+            return title.isEmpty ? L10n.text(card.isNote ? "Untitled note" : "Untitled card") : title
         }
         let title = currentBoard?.frames.first(where: { $0.id == id })?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return title.isEmpty ? "Frame" : title
+        return title.isEmpty ? L10n.text("Frame") : title
     }
 
     var mode: WorkspaceMode { workspace.mode }
@@ -284,7 +323,7 @@ final class AppStore: ObservableObject {
                 workspace = try DemoWorkspace.make(assets: assets)
                 scheduleSave()
             } else {
-                let board = ClueBoard(name: "My First Board")
+                let board = ClueBoard(name: L10n.text("My First Board"))
                 workspace = WorkspaceDocument(selectedBoardID: board.id, boards: [board])
                 scheduleSave()
             }
@@ -301,7 +340,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func createBoard(name: String = "New Board") {
+    func createBoard(name: String? = nil) {
         guard !loadFailed, !isClosing else { return }
         finishElementResize()
         CanvasInlineTextEditor.commitAll()
@@ -310,7 +349,7 @@ final class AppStore: ObservableObject {
         if mode == .notes, let current = selectedNote { finishNavigationSession(current) }
         closeFloatingEditor()
         endConnectionEdit()
-        let board = ClueBoard(name: name)
+        let board = ClueBoard(name: name ?? L10n.text("New Board"))
         workspace.boards.append(board)
         workspace.selectedBoardID = board.id
         notesShowsAll = false
@@ -354,16 +393,18 @@ final class AppStore: ObservableObject {
     }
 
     @discardableResult
-    func createCard(at point: MapPoint? = nil, blocks: [ContentBlock] = [], header: String = "", isNote: Bool = false) -> UUID? {
+    func createCard(at point: MapPoint? = nil, blocks: [ContentBlock] = [], header: String = "", isNote: Bool = false,
+                    staggered: Bool = true) -> UUID? {
         guard !isClosing, let board = currentBoard else { return nil }
         let center = point ?? visibleCenter
-        let offset = Double(board.cards.count % 5) * 20
-        let initialHalfHeight = ClueCardGeometry.visibleBlocks(blocks).isEmpty
+        let offset = staggered ? Double(board.cards.count % 5) * 20 : 0
+        let initialHalfHeight = cardPreset.height.map { $0 / 2 } ?? (ClueCardGeometry.visibleBlocks(blocks).isEmpty
             ? (header.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Double(ClueCardGeometry.minimumShellHeight) / 2 : Double(MapTheme.cardHeaderHeight) / 2)
-            : 100
-        let position = MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset,
+            : 100)
+        let position = MapPoint(x: center.x - cardPreset.width / 2 + offset,
                                 y: center.y - initialHalfHeight + offset)
-        let card = ClueCard(header: header, content: blocks, position: position, isNote: isNote)
+        let card = ClueCard(header: header, content: blocks, position: position, width: cardPreset.width,
+            height: cardPreset.height, isNote: isNote, automaticallySizesWidth: cardPreset.automaticallySizesWidth)
         mutateBoard(action: "Add card") { $0.cards.append(card) }
         selectCard(card.id)
         return card.id
@@ -373,6 +414,22 @@ final class AppStore: ObservableObject {
         CanvasInlineTextEditor.commitAll()
         if mode == .notes { _ = createNote(); return }
         if let id = createCard(at: point) { editCard(id) }
+    }
+
+    func createCanvasResource(at point: MapPoint, in boardID: UUID) {
+        guard isReady, !loadFailed, !isClosing, mode == .whiteboard, currentBoard?.id == boardID else { return }
+        CanvasInlineTextEditor.commitAll()
+        closeFloatingEditor()
+        switch canvasCreationKind {
+        case .card:
+            if let id = createCard(at: point, staggered: false) { editCard(id) }
+        case .filledRoundedRectangle: _ = createPresetFrame(at: point)
+        case .rectangle: _ = createFrame(at: point, shape: .rectangle)
+        case .roundedRectangle: _ = createFrame(at: point, shape: .roundedRectangle)
+        case .ellipse: _ = createFrame(at: point, shape: .ellipse)
+        case .diamond: _ = createFrame(at: point, shape: .diamond)
+        case .text: _ = createFrame(at: point, shape: .text)
+        }
     }
 
     func selectCard(_ id: UUID?) {
@@ -697,15 +754,21 @@ final class AppStore: ObservableObject {
 
     func createLinkedCard(from parentID: UUID, at point: MapPoint, size: CGSize? = nil) {
         guard !isClosing, let parent = currentBoard?.cards.first(where: { $0.id == parentID }) else { return }
+        let revealInspector = isInspectorPinned || isCardInspectorVisible || isFrameInspectorVisible || isConnectionInspectorVisible || isReferencesInspectorVisible
         let content = parent.content.first.map { [ContentBlock(kind: $0.kind)] } ?? []
         let details = parent.details.first.map { [ContentBlock(kind: $0.kind)] } ?? []
-        let card = ClueCard(header: "", content: content, details: details, position: point)
+        let card = ClueCard(header: "", content: content, details: details, position: point,
+            width: Double(size?.width ?? ClueCardGeometry.displayWidth(for: parent)),
+            height: Double(size?.height ?? max(CGFloat(parent.height ?? 0), ClueCardGeometry.minimumHeight(parent))), automaticallySizesWidth: false)
+        guard point.x.isFinite, point.y.isFinite, card.width.isFinite, card.width > 0,
+              card.height.map({ $0.isFinite && ClueCard.heightRange.contains($0) }) == true else { return }
         mutateBoard(action: "Add linked card") { board in
             board.cards.append(card)
             board.connections.append(Connection(a: parentID, b: card.id, type: .free))
         }
 
         selectCard(card.id)
+        isCardInspectorVisible = revealInspector
         finishReferencesEditing()
         isReferencesInspectorVisible = false
         let placeholder = parent.header.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1128,9 +1191,11 @@ final class AppStore: ObservableObject {
     private func insertNote(blocks: [ContentBlock], header: String, boardID: UUID, center: MapPoint) -> NoteID? {
         guard let owner = workspace.boards.first(where: { $0.id == boardID }) else { return nil }
         let offset = Double(owner.cards.count % 5) * 20
-        let halfHeight = ClueCardGeometry.visibleBlocks(blocks).isEmpty ? Double(ClueCardGeometry.minimumShellHeight) / 2 : 100
+        let halfHeight = cardPreset.height.map { $0 / 2 } ?? (ClueCardGeometry.visibleBlocks(blocks).isEmpty ? Double(ClueCardGeometry.minimumShellHeight) / 2 : 100)
         let card = ClueCard(header: header, content: blocks,
-            position: MapPoint(x: center.x - ClueCard.defaultWidth / 2 + offset, y: center.y - halfHeight + offset), isNote: true)
+            position: MapPoint(x: center.x - cardPreset.width / 2 + offset, y: center.y - halfHeight + offset),
+            width: cardPreset.width, height: cardPreset.height, isNote: true,
+            automaticallySizesWidth: cardPreset.automaticallySizesWidth)
         mutateBoard(id: boardID, action: "Add note") { $0.cards.append(card) }
         let reference = NoteID(boardID: boardID, cardID: card.id)
         selectedNote = reference
@@ -1468,8 +1533,46 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func paste(at point: MapPoint) {
-        let clipboard = NSPasteboard.general
+    static let canvasClipboardType = NSPasteboard.PasteboardType("app.cluemap.canvas-selection.v1")
+
+    func copySelection(to clipboard: NSPasteboard = .general, in boardID: UUID? = nil) {
+        guard isReady, !loadFailed, !isClosing, mode == .whiteboard,
+              let board = currentBoard, boardID == nil || board.id == boardID,
+              !selectedElementIDs.isEmpty else { return }
+        CanvasInlineTextEditor.commitAll()
+        CardDraftSession.checkpointAllOpenSessions(namespacePrefix: assets.directoryURL.absoluteString)
+        finishReferencesEditing(); endFrameEdit(); endConnectionEdit()
+        guard let updated = currentBoard, updated.id == board.id else { return }
+        let snapshot = CanvasSelectionCopy(board: updated, selection: selectedElementIDs)
+        guard snapshot.isValid else { return }
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            clipboard.clearContents()
+            clipboard.setData(data, forType: Self.canvasClipboardType)
+        } catch { errorMessage = "Could not copy the selection: \(error.localizedDescription)" }
+    }
+
+    func paste(at point: MapPoint, from clipboard: NSPasteboard = .general) {
+        guard isReady, !loadFailed, !isClosing else { return }
+        if mode == .whiteboard, let data = clipboard.data(forType: Self.canvasClipboardType) {
+            do {
+                let snapshot = try JSONDecoder().decode(CanvasSelectionCopy.self, from: data)
+                guard snapshot.isValid, point.x.isFinite, point.y.isFinite else { return }
+                CanvasInlineTextEditor.commitAll()
+                closeFloatingEditor(); finishReferencesEditing(); endFrameEdit(); endConnectionEdit()
+                let copied = try snapshot.materialized(at: point)
+                mutateBoard(action: "Paste selection") { board in
+                    let existingOrder = board.orderedElementIDs
+                    board.cards.append(contentsOf: copied.cards)
+                    board.frames.append(contentsOf: copied.frames)
+                    board.connections.append(contentsOf: copied.connections)
+                    board.groups.append(contentsOf: copied.groups)
+                    board.layerOrder = existingOrder + copied.order
+                }
+                selectElements(Set(copied.order))
+            } catch { errorMessage = "Could not paste the selection: \(error.localizedDescription)" }
+            return
+        }
         if let data = clipboard.data(forType: .png) ?? clipboard.data(forType: .tiff) {
             importImageData(data, at: point)
             return
@@ -1683,7 +1786,7 @@ final class AppStore: ObservableObject {
         let frame = ClueFrame(title: "",
             position: MapPoint(x: center.x - width / 2, y: center.y - height / 2),
             width: width, height: height, appearance: preset?.appearance ?? ClueFrame.defaultAppearance,
-            shape: shape, text: shape == .text ? "Text" : "",
+            shape: shape, text: shape == .text ? L10n.text("Text") : "",
             fillColor: preset.map { $0.filled ? $0.fillColor : nil } ?? nil,
             fillOpacity: preset?.fillOpacity ?? 0.15, cornerRadius: preset?.cornerRadius ?? 18)
         mutateBoard(action: "Add frame") { $0.frames.append(frame) }
@@ -1774,6 +1877,92 @@ final class AppStore: ObservableObject {
         scheduleSave()
     }
 
+    func beginBoardImport() {
+        guard isReady, !loadFailed, !isClosing, mode == .whiteboard, let board = currentBoard else { return }
+        CanvasInlineTextEditor.commitAll()
+        closeFloatingEditor()
+        finishReferencesEditing()
+        endFrameEdit()
+        boardImportRequest = BoardImportRequest(boardID: board.id, boardName: board.name)
+    }
+
+    func importBoardJSON(_ text: String, into boardID: UUID) async throws {
+        func checkDestination() throws {
+            guard isReady, !loadFailed, !isClosing, mode == .whiteboard, currentBoard?.id == boardID else {
+                throw BoardExchangeError("The destination Board is no longer active. Reopen Import on the intended Board.")
+            }
+        }
+        try checkDestination()
+        var imported = try await Task.detached(priority: .userInitiated) {
+            try BoardExchange.decode(text).materialize()
+        }.value
+        try Task.checkCancellation()
+        try checkDestination()
+        var sizes: [UUID: CGSize] = [:]
+        for card in imported.cards {
+            sizes[card.id] = try BoardImportMeasurement.size(of: card, assets: assets)
+            await Task.yield()
+            try Task.checkCancellation()
+            try checkDestination()
+        }
+        for index in imported.frames.indices {
+            let size = BoardImportMeasurement.size(of: imported.frames[index])
+            imported.frames[index].height = size.height
+            sizes[imported.frames[index].id] = size
+        }
+        // Finalize owned drafts before taking the current geometry snapshot.
+        CanvasInlineTextEditor.commitAll()
+        closeFloatingEditor()
+        finishReferencesEditing()
+        endFrameEdit()
+        finishElementResize()
+        guard let board = currentBoard else { throw BoardExchangeError("The destination Board was removed.") }
+        let occupied = board.cards.map {
+            CGRect(x: $0.position.x, y: $0.position.y, width: ClueCardGeometry.displayWidth(for: $0), height: 1)
+        } + board.frames.map {
+            CGRect(x: $0.position.x, y: $0.position.y, width: $0.width, height: $0.height)
+                .insetBy(dx: -max(8, $0.appearance.width), dy: -8)
+        }
+        let orderedSizes = try imported.order.map { id in
+            guard let size = sizes[id] else { throw BoardExchangeError("Could not prepare every imported element.") }
+            return size
+        }
+        let origin = CGPoint(x: visibleCenter.x, y: visibleCenter.y)
+        // Layout is bounded (at most 100 nodes); no existing element is moved.
+        let positions = BoardImportLayout.positions(sizes: orderedSizes, occupied: occupied, preferredOrigin: origin)
+        let positionsByID = Dictionary(uniqueKeysWithValues: zip(imported.order, positions))
+        for index in imported.cards.indices {
+            guard let point = positionsByID[imported.cards[index].id], point.x.isFinite, point.y.isFinite else {
+                throw BoardExchangeError("Could not place the imported Cards safely.")
+            }
+            imported.cards[index].position = MapPoint(x: point.x, y: point.y)
+        }
+        for index in imported.frames.indices {
+            guard let point = positionsByID[imported.frames[index].id], point.x.isFinite, point.y.isFinite else {
+                throw BoardExchangeError("Could not place the imported shapes safely.")
+            }
+            imported.frames[index].position = MapPoint(x: point.x, y: point.y)
+        }
+        try Task.checkCancellation()
+        try checkDestination()
+        let metadata = [imported.title, imported.references].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        mutateBoard(id: boardID, action: "Import AI board") { board in
+            board.layerOrder = board.orderedElementIDs + imported.order
+            board.cards.append(contentsOf: imported.cards)
+            board.frames.append(contentsOf: imported.frames)
+            board.connections.append(contentsOf: imported.connections)
+            if !metadata.isEmpty {
+                board.references = [board.references, metadata].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            }
+            if let first = positions.first, let size = orderedSizes.first {
+                board.viewport.origin = MapPoint(x: first.x + size.width / 2, y: first.y + size.height / 2)
+                board.viewport.isCentered = true
+            }
+        }
+        canvasFocusNote = nil
+        selectElements(Set(imported.order))
+    }
+
     private func mutateBoard(id: UUID? = nil, action: String, undoable: Bool = true, _ mutation: (inout ClueBoard) -> Void) {
         if undoable { finishElementResize() }
         if undoable { endConnectionEdit() }
@@ -1781,6 +1970,11 @@ final class AppStore: ObservableObject {
         let before = workspace.boards[index]
         mutation(&workspace.boards[index])
         guard before != workspace.boards[index] else { return }
+        let oldIDs = Set(before.orderedElementIDs)
+        let order = workspace.boards[index].orderedElementIDs
+        if order.contains(where: { !oldIDs.contains($0) }) {
+            workspace.boards[index].layerOrder = order.filter { oldIDs.contains($0) } + order.filter { !oldIDs.contains($0) }
+        }
         normalizeBoardElements(&workspace.boards[index])
         if undoable { registerUndo(before: before, action: action) }
         scheduleSave()
@@ -1804,7 +1998,7 @@ final class AppStore: ObservableObject {
         manager.registerUndo(withTarget: self) { target in
             MainActor.assumeIsolated { target.restoreBoard(before, action: action, route: entry, expectedCardIDs: expected) }
         }
-        manager.setActionName(action)
+        manager.setActionName(L10n.text(action))
         if standalone { manager.endUndoGrouping() }
     }
 

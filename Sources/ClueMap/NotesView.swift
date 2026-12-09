@@ -3,6 +3,7 @@ import ClueMapCore
 import SwiftUI
 
 struct NotesView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
     @State private var query = ""
     @State private var sortOrder = NotesSortOrder.boardOrder
@@ -42,31 +43,31 @@ struct NotesView: View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").font(.system(size: 11)).foregroundStyle(.secondary)
-                TextField("Search notes", text: $query).textFieldStyle(.plain)
+                TextField(L10n.text("Search notes"), text: $query).textFieldStyle(.plain)
                     .accessibilityIdentifier("clue-map-notes-search")
                 if !query.isEmpty {
                     Button { query = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
-                        .buttonStyle(.plain).accessibilityLabel("Clear note search")
+                        .buttonStyle(.plain).accessibilityLabel(L10n.text("Clear note search"))
                 }
             }.padding(9).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.6))
                 .padding(.horizontal, 14).padding(.top, 16)
             HStack {
-                Text("\(entries.count) \(entries.count == 1 ? "note" : "notes")")
+                Text(L10n.count(entries.count, singular: "note", plural: "notes"))
                     .font(.system(size: 10)).foregroundStyle(.secondary)
                 Spacer()
-                Picker("Sort notes", selection: $sortOrder) {
-                    Text("Folder order").tag(NotesSortOrder.boardOrder)
-                    Text("Title").tag(NotesSortOrder.title)
+                Picker(L10n.text("Sort notes"), selection: $sortOrder) {
+                    Text(L10n.text("Folder order")).tag(NotesSortOrder.boardOrder)
+                    Text(L10n.text("Title")).tag(NotesSortOrder.title)
                 }.pickerStyle(.menu).labelsHidden().controlSize(.small).fixedSize()
                     .accessibilityIdentifier("clue-map-notes-sort")
             }.padding(.horizontal, 14).padding(.top, 11).padding(.bottom, 9)
             if entries.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: query.isEmpty ? "doc.text" : "magnifyingglass").font(.system(size: 24, weight: .light))
-                    Text(query.isEmpty ? "No notes yet" : "No matching notes").font(.system(size: 12, weight: .medium))
-                    if !query.isEmpty { Text("Try a different search.").font(.system(size: 11)) }
-                    else { Text("Check Show in Notes in a card's editor, or create a new note.").font(.system(size: 11)).multilineTextAlignment(.center) }
+                    Text(query.isEmpty ? L10n.text("No notes yet") : L10n.text("No matching notes")).font(.system(size: 12, weight: .medium))
+                    if !query.isEmpty { Text(L10n.text("Try a different search.")).font(.system(size: 11)) }
+                    else { Text(L10n.text("Check Show in Notes in a card's editor, or create a new note.")).font(.system(size: 11)).multilineTextAlignment(.center) }
                 }.foregroundStyle(.secondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: Binding<NoteID?>(get: { store.selectedNote }, set: { selection in
@@ -79,9 +80,9 @@ struct NotesView: View {
                         NoteListRow(entry: entry, showsBoard: store.notesShowsAll).tag(entry.reference)
                             .listRowSeparator(.hidden)
                             .contextMenu {
-                                Button("Show in Canvas") { store.showNoteInWhiteboard(entry.reference) }
+                                Button(L10n.text("Show in Canvas")) { store.showNoteInWhiteboard(entry.reference) }
                                 Divider()
-                                Button("Delete note") { store.deleteNote(entry.reference) }
+                                Button(L10n.text("Delete note")) { store.deleteNote(entry.reference) }
                             }
                     }
                 }.listStyle(.sidebar).scrollContentBackground(.hidden)
@@ -98,9 +99,9 @@ struct NotesView: View {
         } else {
             VStack(spacing: 14) {
                 Image(systemName: "doc.text").font(.system(size: 35, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))
-                Text("Select a note").font(.system(size: 19, weight: .medium))
-                Text("Choose a note from the list, or create a new one.").font(.system(size: 12)).foregroundStyle(.secondary)
-                Button { store.createNote() } label: { Label("New Note", systemImage: "plus") }
+                Text(L10n.text("Select a note")).font(.system(size: 19, weight: .medium))
+                Text(L10n.text("Choose a note from the list, or create a new one.")).font(.system(size: 12)).foregroundStyle(.secondary)
+                Button { store.createNote() } label: { Label(L10n.text("New Note"), systemImage: "plus") }
                     .buttonStyle(.borderedProminent).tint(MapTheme.accent)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .textBackgroundColor))
@@ -108,6 +109,7 @@ struct NotesView: View {
     }
 }
 private struct NoteListRow: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let entry: NoteListEntry
     let showsBoard: Bool
 
@@ -136,6 +138,7 @@ private struct NoteListRow: View {
 }
 
 private struct NotesEditorPane: View {
+    @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
     let reference: NoteID
     private var board: ClueBoard? { store.workspace.boards.first { $0.id == reference.boardID } }
@@ -144,16 +147,16 @@ private struct NotesEditorPane: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Label(board?.name ?? "Folder", systemImage: "folder")
+                Label(board?.name ?? L10n.text("Folder"), systemImage: "folder")
                     .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
                 Spacer(minLength: 6)
                 Button { store.showNoteInWhiteboard(reference) } label: {
-                    Label("Show in Canvas", systemImage: "rectangle.3.group").font(.system(size: 10))
-                }.buttonStyle(.borderless).help("Locate this note on its whiteboard")
+                    Label(L10n.text("Show in Canvas"), systemImage: "rectangle.3.group").font(.system(size: 10))
+                }.buttonStyle(.borderless).help(L10n.text("Locate this note on its whiteboard"))
                     .accessibilityIdentifier("clue-map-note-show-whiteboard")
-                PanelIconButton(symbol: "trash", label: "Delete note", identifier: "clue-map-note-delete") {
+                PanelIconButton(symbol: "trash", label: L10n.text("Delete note"), identifier: "clue-map-note-delete") {
                     store.deleteNote(reference)
                 }.frame(width: 24, height: 24)
             }.padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 8)
@@ -166,7 +169,7 @@ private struct NotesEditorPane: View {
                     endEditing: { store.finishNoteEditing(reference) },
                     folders: store.workspace.boards, location: reference,
                     folderSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3) },
-                    editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) })
+                    editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) }, maximumBlockHeight: store.maximumEditorBlockHeight)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else { Spacer() }
         }.background(Color(nsColor: .textBackgroundColor))

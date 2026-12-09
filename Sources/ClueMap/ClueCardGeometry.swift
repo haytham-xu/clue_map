@@ -17,7 +17,7 @@ enum ClueCardGeometry {
         let count = visibleBlocks(card.content).reduce(CGFloat.zero) { result, block in
             let factor = CGFloat(block.textStyle?.size ?? 13) / 13
             switch block.kind {
-            case .text, .markdown, .link: return result + CGFloat(block.text.count) * factor * factor
+            case .text, .markdown, .code, .link: return result + CGFloat(block.text.count) * factor * factor
             case .image, .video: return result
             }
         }
@@ -51,7 +51,7 @@ enum ClueCardGeometry {
     static func visibleBlocks(_ blocks: [ContentBlock]) -> [ContentBlock] {
         blocks.filter { block in
             switch block.kind {
-            case .text, .markdown: !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            case .text, .markdown, .code: !block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .link: !block.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             case .image, .video: block.assetID != nil
             }

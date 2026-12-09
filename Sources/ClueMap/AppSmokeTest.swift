@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import AVKit
+import Carbon
 import ClueMapCore
 import Darwin
 import Foundation
@@ -9,6 +10,26 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-native-input") {
+            await runNativeInputChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-settings-layout") {
+            await runSettingsLayoutChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-canvas-productivity") {
+            await runCanvasProductivityChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-exchange") {
+            await runExchangeChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-card-ghosts") {
+            await runCardGhostChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-showcase") {
             await runShowcaseCapture(store: store, reportURL: reportURL)
             return
@@ -297,6 +318,147 @@ enum AppSmokeTest {
         if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
     }
 
+    private static func runNativeInputChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        var inputSamples: [String: String] = [:]
+        let previousInput = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        var changedInput = false
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            for card in store.currentBoard?.cards ?? [] { store.selectCard(card.id); store.deleteSelection() }
+            store.maximumEditorBlockHeight = 240
+            let id = try require(store.createCard(blocks: [ContentBlock(kind: .text, text: "Content: "),
+                ContentBlock(kind: .code, text: "let answer = 42\nprint(answer)")], header: "Native input"), "No Card")
+            let boardID = try require(store.currentBoard?.id, "No Board")
+            var card = try require(store.currentBoard?.cards.first { $0.id == id }, "No Card data")
+            card.details = [ContentBlock(kind: .markdown, text: "Details: ")]
+            store.saveCard(card, in: boardID)
+            store.resizeCard(id, width: 340, height: 240, final: true)
+            store.moveCard(id, to: MapPoint(x: -420, y: -150), final: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            let root = try require(window.contentView, "No main root")
+            let viewport = try require(findCanvas(in: root), "No Canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint())
+            let shell = try require(viewport.canvas.cardBounds[id], "No Card shell")
+            checks["ghost_size_matches_parent"] = viewport.canvas.linkedCardGhostRects(for: id).allSatisfy { $0.rectangle.size == shell.size }
+            store.editCard(id); await settle()
+            let panel = try require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window" }, "No editor")
+            let form = try require(panel.contentView, "No editor form")
+            checks["title_and_block_fonts_start_collapsed"] = !nativeViews(NSTextField.self, in: form).contains {
+                $0.identifier?.rawValue.hasSuffix("-size") == true && $0.identifier?.rawValue.contains("-font-") == true
+            }
+            let titleToggle = try require(findButton(in: form, identifier: "clue-map-header-font-disclosure"), "No Title font toggle")
+            let blockToggle = try require(findButton(in: form, identifier: "clue-map-block-font-disclosure-" + card.content[0].id.uuidString), "No block font toggle")
+            checks["font_toggles_are_at_right_of_form_rows"] = titleToggle.convert(titleToggle.bounds, to: form).minX > 200
+                && blockToggle.convert(blockToggle.bounds, to: form).minX > 200
+            try screenshot(to: reportURL.appendingPathComponent("compact-card-editor.png"), window: panel)
+            let identifiers = ["clue-map-editor-text-" + card.content[0].id.uuidString,
+                "clue-map-editor-markdown-" + card.details[0].id.uuidString, "clue-map-editor-references"]
+            for (index, identifier) in identifiers.enumerated() {
+                let text = try require(nativeViews(NSTextView.self, in: form).first { $0.identifier?.rawValue == identifier }, "No stable input")
+                panel.makeFirstResponder(text)
+                text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+                let prefix = text.string
+                text.setMarkedText("xialai", selectedRange: NSRange(location: 6, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+                text.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: text))
+                await settle()
+                checks["marked_text_and_focus_survive_save_" + String(index)] = text.hasMarkedText() && text.string == prefix + "xialai"
+                    && panel.firstResponder === text && panel.isVisible && store.editor?.id == id
+                text.insertText("下来", replacementRange: text.markedRange())
+                text.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: text))
+                await settle()
+                checks["candidate_commit_keeps_native_input_" + String(index)] = text.string == prefix + "下来"
+                    && nativeViews(NSTextView.self, in: form).contains { $0 === text }
+            }
+            // Exercise the installed Apple Pinyin input method using real key
+            // events when macOS already grants event-posting access.
+            if CGPreflightPostEventAccess(),
+               let sources = TISCreateInputSourceList([kTISPropertyInputSourceID: "com.apple.inputmethod.SCIM.ITABC"] as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
+               let pinyin = sources.first, TISSelectInputSource(pinyin) == noErr {
+                changedInput = true
+                let text = try require(nativeViews(NSTextView.self, in: form).first { $0.identifier?.rawValue == identifiers[0] }, "No Pinyin field")
+                panel.makeKeyAndOrderFront(nil); panel.makeFirstResponder(text)
+                text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+                await settle()
+                for code in [CGKeyCode(6), 4, 34] {
+                    CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)?.postToPid(getpid())
+                    CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.postToPid(getpid())
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                await settle()
+                checks["real_pinyin_composition_survives_delay"] = text.hasMarkedText() && panel.firstResponder === text && store.editor?.id == id
+                try screenshot(to: reportURL.appendingPathComponent("pinyin-composition.png"), window: panel)
+                CGEvent(keyboardEventSource: nil, virtualKey: 19, keyDown: true)?.postToPid(getpid())
+                CGEvent(keyboardEventSource: nil, virtualKey: 19, keyDown: false)?.postToPid(getpid())
+                await settle()
+                checks["real_pinyin_second_candidate_commits"] = !text.hasMarkedText() && !text.string.hasSuffix("2") && !text.string.hasSuffix("zhi")
+                for code in [CGKeyCode(7), 34, 0, 37, 0, 34] {
+                    CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)?.postToPid(getpid())
+                    CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)?.postToPid(getpid())
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                await settle()
+                let marked = text.hasMarkedText() ? (text.string as NSString).substring(with: text.markedRange()) : ""
+                inputSamples["xialai_marked_text"] = marked
+                // Apple Pinyin inserts syllable separators (xia'lai).
+                let phonetic = marked.filter { $0.isASCII && $0.isLetter }
+                checks["real_pinyin_keeps_initial_x_and_complete_xialai"] = phonetic == "xialai"
+                    && panel.firstResponder === text && store.editor?.id == id
+                try screenshot(to: reportURL.appendingPathComponent("xialai-composition.png"), window: panel)
+                CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)?.postToPid(getpid())
+                CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false)?.postToPid(getpid())
+                await settle()
+                checks["real_pinyin_xialai_commits"] = !text.hasMarkedText() && text.string.hasSuffix("下来")
+                TISSelectInputSource(previousInput); changedInput = false
+            } else { messages.append("Real Pinyin key events unavailable; marked-text native input-client checks completed.") }
+            let reference = NoteID(boardID: boardID, cardID: id)
+            var long = try require(store.card(for: reference), "No edited Card")
+            long.content[0].text = Array(repeating: "The editing block grows to its maximum height before scrolling.", count: 35).joined(separator: "\n")
+            // Close and reopen on an external fixture change; ordinary typing
+            // itself was verified above to retain the native instance.
+            store.closeCardPopup(); await settle(); store.saveCard(long, in: boardID); store.editCard(id); await settle()
+            let longPanel = try require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window" }, "No long editor")
+            let longForm = try require(longPanel.contentView, "No long form")
+            let input = try require(nativeViews(NSTextView.self, in: longForm).first { $0.identifier?.rawValue == identifiers[0] }, "No long input")
+            checks["long_editor_caps_height_and_scrolls"] = abs((input.enclosingScrollView?.bounds.height ?? 0) - 240) < 1 && input.bounds.height > 240
+            checks["code_uses_native_monospace"] = nativeViews(NSTextView.self, in: longForm).contains {
+                $0.identifier?.rawValue == "clue-map-editor-code-" + card.content[1].id.uuidString && $0.font?.isFixedPitch == true
+            }
+            try screenshot(to: reportURL.appendingPathComponent("growing-block-and-code.png"), window: longPanel)
+            store.closeCardPopup(); await settle()
+            let frameID = try require(store.createPresetFrame(at: MapPoint(x: 180, y: -130)), "No filled frame")
+            store.updateFrame(frameID) { $0.width = 260; $0.height = 180; $0.text = "One\nTwo\nThree\n" }
+            await settle()
+            window.makeKeyAndOrderFront(nil)
+            viewport.canvas.beginEditingTextFrame(frameID); await settle()
+            let inline = try require(viewport.canvas.textFrameEditor, "No inline editor")
+            inline.textView.setSelectedRange(NSRange(location: inline.textView.string.utf16.count, length: 0))
+            let caret = inline.textView.firstRect(forCharacterRange: inline.textView.selectedRange(), actualRange: nil)
+            for _ in 0..<4 { inline.configure(scale: 1); inline.layoutSubtreeIfNeeded() }
+            viewport.canvas.finishEditingTextFrame(save: true)
+            viewport.canvas.beginEditingTextFrame(frameID)
+            let refocused = try require(viewport.canvas.textFrameEditor, "No refocused editor")
+            refocused.textView.setSelectedRange(NSRange(location: refocused.textView.string.utf16.count, length: 0))
+            refocused.layoutSubtreeIfNeeded()
+            checks["inline_caret_is_stable_after_refocus"] = caret == refocused.textView.firstRect(forCharacterRange: refocused.textView.selectedRange(), actualRange: nil)
+            try screenshot(to: reportURL.appendingPathComponent("filled-frame-text-caret.png"), window: window)
+            CanvasInlineTextEditor.commitAll()
+            await store.flush()
+            let reopened = try await store.repository.load()
+            checks["code_and_geometry_survive_reopening"] = reopened?.schemaVersion == WorkspaceDocument.currentSchemaVersion
+                && reopened?.boards.first { $0.id == boardID }?.cards.first { $0.id == id }?.content[1].kind == .code
+        } catch { messages.append(error.localizedDescription) }
+        if changedInput { TISSelectInputSource(previousInput) }
+        store.closeCardPopup(); await store.flush()
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.allSatisfy { $0.hasPrefix("Real Pinyin") }
+        if let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages, "inputSamples": inputSamples], options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
+        }
+        if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
     private static func settle() async { try? await Task.sleep(for: .milliseconds(900)) }
 
     private static func runTypographyChecks(store: AppStore, reportURL: URL) async {
@@ -395,6 +557,11 @@ enum AppSmokeTest {
             }
             let panel = try require(cardEditorWindow(in: window), "No styled Card editor")
             let form = try require(panel.contentView, "No styled Card form")
+            checks["typography_title_font_starts_collapsed"] = !nativeViews(NSTextField.self, in: form).contains {
+                $0.identifier?.rawValue == "clue-map-header-font-" + cardID.uuidString + "-size"
+            }
+            guard pressAccessibleButton(in: form, label: "Font") else { throw SmokeError("No Title font disclosure") }
+            await settle()
             checks["typography_card_editor_has_title_font_controls"] = nativeViews(NSTextField.self, in: form).contains {
                 $0.identifier?.rawValue == "clue-map-header-font-" + cardID.uuidString + "-size"
             }
@@ -426,6 +593,263 @@ enum AppSmokeTest {
         let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
         try? data?.write(to: reportURL.appendingPathComponent("smoke-test.json"), options: .atomic)
         if success { NSApp.terminate(nil) } else { Darwin.exit(1) }
+    }
+
+    private static func runExchangeChecks(store: AppStore, reportURL: URL) async {
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            let arguments = ProcessInfo.processInfo.arguments
+            let index = try require(arguments.firstIndex(of: "--exchange-file"), "Provide --exchange-file for import checks")
+            guard arguments.indices.contains(index + 1) else { throw SmokeError("No exchange fixture path") }
+            let file = URL(fileURLWithPath: arguments[index + 1])
+            let manualPicker = arguments.contains("--exchange-manual-picker")
+            guard manualPicker || arguments.contains("--exchange-skip-picker") else {
+                throw SmokeError("Use --exchange-manual-picker for manual file selection, or --exchange-skip-picker to report that step as unverified.")
+            }
+            let input = try await Task.detached { try BoardImportFile.read(file) }.value
+            let clipboard = NSPasteboard.general
+            let savedItems = (clipboard.pasteboardItems ?? []).map { item in
+                item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+            }
+            defer {
+                clipboard.clearContents()
+                let items = savedItems.map { values in
+                    let item = NSPasteboardItem()
+                    for (type, data) in values { item.setData(data, forType: type) }
+                    return item
+                }
+                clipboard.writeObjects(items)
+            }
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            window.setContentSize(NSSize(width: 1440, height: 940))
+            NSApp.appearance = NSAppearance(named: .aqua)
+            let root = try require(window.contentView, "No main view")
+            let viewport = try require(findCanvas(in: root), "No native canvas")
+            store.createBoard(name: "AI import verification")
+            _ = store.createCard(at: MapPoint(x: -340, y: -80),
+                blocks: [ContentBlock(kind: .text, text: "Existing evidence stays exactly where it was.")], header: "Existing Card")
+            store.clearSelection()
+            await settle()
+            let original = try require(store.currentBoard, "No destination Board")
+            let importButton = try require(findButton(in: root, identifier: "clue-map-import-board"), "No toolbar import entry")
+            importButton.performClick(nil)
+            await settle()
+            let sheet = try require(window.attachedSheet, "No native import dialog")
+            let form = try require(sheet.contentView, "No import dialog content")
+            func press(_ label: String, in view: NSView) throws {
+                guard pressAccessibleButton(in: view, label: label) else { throw SmokeError("No accessible " + label) }
+            }
+            clipboard.clearContents()
+            clipboard.setString("not valid json", forType: .string)
+            try press("Paste Clipboard", in: form)
+            await settle()
+            try press("Import into Board", in: form)
+            await settle()
+            guard store.currentBoard?.cards == original.cards, store.boardImportRequest != nil,
+                  nativeViews(NSTextView.self, in: form).contains(where: { $0.string == "not valid json" }) else {
+                throw SmokeError("Invalid input changed the Board or discarded the input")
+            }
+            try screenshot(to: reportURL.appendingPathComponent("import-validation.png"), window: sheet)
+            let fileButton = try require(findButton(in: form, identifier: "clue-map-import-file"), "No native file selection button")
+            fileButton.performClick(nil)
+            await settle()
+            let picker = try require(NSApp.windows.compactMap { $0 as? NSOpenPanel }.first { $0.isVisible }, "No native file picker")
+            picker.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            if manualPicker {
+                print("Select the Exchange fixture in the native file picker: \(file.path)")
+                for _ in 0..<240 {
+                    if nativeViews(NSTextView.self, in: form).contains(where: { $0.string == input }) { break }
+                    try await Task.sleep(for: .milliseconds(500))
+                }
+            } else {
+                picker.cancel(nil)
+                await settle()
+                guard store.boardImportRequest != nil,
+                      nativeViews(NSTextView.self, in: form).contains(where: { $0.string == "not valid json" }) else {
+                    throw SmokeError("Cancelling the file picker discarded the import dialog or its input")
+                }
+                clipboard.clearContents()
+                clipboard.setString(input, forType: .string)
+                try press("Paste Clipboard", in: form)
+                await settle()
+            }
+            guard nativeViews(NSTextView.self, in: form).contains(where: { $0.string == input }) else {
+                try screenshot(to: reportURL.appendingPathComponent("import-file-picker.png"), window: picker)
+                throw SmokeError("The Exchange JSON was not loaded into the import dialog")
+            }
+            try screenshot(to: reportURL.appendingPathComponent("import-dialog.png"), window: sheet)
+            try press("Import into Board", in: form)
+            await settle()
+            guard store.boardImportRequest == nil, let imported = store.currentBoard,
+                  imported.cards.count == 4, imported.frames.count == 2, imported.connections.count == 4,
+                  imported.cards[0] == original.cards[0] else { throw SmokeError("Import failed to add native elements") }
+            let bounds = Array(viewport.canvas.fullCardBounds.values) + Array(viewport.canvas.frameBounds.values)
+            for (index, rect) in bounds.enumerated() {
+                guard bounds.dropFirst(index + 1).allSatisfy({ !rect.intersects($0) }) else {
+                    throw SmokeError("Rendered import overlaps another element")
+                }
+            }
+            guard viewport.canvas.routedLines.count == 4 else { throw SmokeError("Imported routes did not render") }
+            let union = bounds.reduce(CGRect.null) { $0.union($1) }
+            viewport.setZoom(0.65)
+            viewport.focus(center: MapPoint(x: union.midX, y: union.midY))
+            await settle()
+            try screenshot(to: reportURL.appendingPathComponent("imported-board.png"), window: window)
+            window.makeFirstResponder(viewport.canvas)
+            store.undo()
+            await settle()
+            guard store.currentBoard?.cards == original.cards, store.currentBoard?.frames.isEmpty == true,
+                  store.currentBoard?.connections.isEmpty == true else { throw SmokeError("Import Undo was not atomic") }
+            store.redo()
+            await settle()
+            guard store.currentBoard?.cards == imported.cards, store.currentBoard?.frames == imported.frames else {
+                throw SmokeError("Import Redo changed identities or content")
+            }
+            importButton.performClick(nil)
+            await settle()
+            let pasteForm = try require(window.attachedSheet?.contentView, "No second import dialog")
+            clipboard.clearContents()
+            clipboard.setString("```json\n" + input + "\n```", forType: .string)
+            try press("Paste Clipboard", in: pasteForm)
+            await settle()
+            try press("Import into Board", in: pasteForm)
+            await settle()
+            guard store.currentBoard?.cards.count == 7, store.currentBoard?.frames.count == 4,
+                  store.currentBoard?.connections.count == 8 else { throw SmokeError("Clipboard import failed") }
+            store.inspectCard(original.cards[0].id)
+            window.setContentSize(NSSize(width: 960, height: 720))
+            await settle()
+            let ids = ["clue-map-shape-filledRoundedRectangle", "clue-map-shape-roundedRectangle",
+                "clue-map-shape-ellipse", "clue-map-shape-text", "clue-map-import-board",
+                "clue-map-add-media", "clue-map-new-card", "clue-map-references-toggle", "clue-map-inspector-toggle"]
+            let buttons = try ids.map { try require(findButton(in: root, identifier: $0), "Missing compact control: " + $0) }
+            let controlBounds = buttons.map { $0.convert($0.bounds, to: root) }
+            try screenshot(to: reportURL.appendingPathComponent("compact-import-toolbar.png"), window: window)
+            for (index, rect) in controlBounds.enumerated() {
+                guard root.bounds.contains(rect), controlBounds.dropFirst(index + 1).allSatisfy({ !rect.intersects($0) }) else {
+                    let inventory = zip(ids, controlBounds).map { "\($0): \(NSStringFromRect($1))" }.joined(separator: "\n")
+                    throw SmokeError("Compact toolbar controls overlap:\n" + inventory)
+                }
+            }
+            await store.flush()
+            guard store.saveStatus != .failed else { throw SmokeError("Imported Board save failed") }
+            try JSONSerialization.data(withJSONObject: ["success": true, "clipboard": true,
+                "nativeFileSelection": manualPicker, "nativePickerPresented": true, "fileRead": true,
+                "invalidInputPreserved": true, "nativeElementsAvoidOverlap": true, "atomicUndoRedo": true,
+                "compactToolbar": true], options: [.prettyPrinted]).write(to: reportURL.appendingPathComponent("smoke-test.json"))
+            NSApp.terminate(nil)
+        } catch {
+            FileHandle.standardError.write(Data("Exchange checks failed: \(error.localizedDescription)\n".utf8))
+            Darwin.exit(1)
+        }
+    }
+
+    private static func runCardGhostChecks(store: AppStore, reportURL: URL) async {
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            window.setContentSize(NSSize(width: 1440, height: 940))
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            let viewport = try require(window.contentView.flatMap(findCanvas), "No canvas")
+            let canvas = viewport.canvas
+            store.createBoard(name: "Narrow Card regression")
+            var narrowIDs: [UUID] = []
+            for (index, title) in ["First", "Second", "Third", "Parent"].enumerated() {
+                let id = try require(store.createCard(at: MapPoint(x: -310 + Double(index) * 200, y: -70),
+                    blocks: [], header: title), "No narrow Card")
+                store.resizeCard(id, width: 142.13137367083075, height: 46, final: true)
+                store.moveCard(id, to: MapPoint(x: -310 + Double(index) * 200, y: -70), final: true)
+                narrowIDs.append(id)
+            }
+            store.clearSelection()
+            await settle()
+            viewport.setZoom(1); viewport.focus(center: MapPoint(x: 60, y: 80)); await settle()
+            let parentID = try require(narrowIDs.last, "No narrow parent")
+            let parentBounds = try require(canvas.cardBounds[parentID], "No narrow parent bounds")
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: parentBounds.midX, y: parentBounds.midY),
+                viewport: viewport, window: window))
+            let bottom = try require(canvas.linkedCardGhostRects(for: parentID).first { $0.side == .bottom }, "No bottom ghost")
+            let point = CGPoint(x: bottom.rectangle.midX, y: bottom.rectangle.midY)
+            for _ in 0..<2 {
+                canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, viewport: viewport, window: window))
+                canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, viewport: viewport, window: window))
+            }
+            await settle()
+            guard store.currentBoard?.cards.count == 5, store.currentBoard?.connections.count == 1,
+                  let childID = store.editor?.id else {
+                throw SmokeError("Repeated narrow ghost click created overlapping Cards or duplicate edges")
+            }
+            let popup = try require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window" }, "No narrow Card editor")
+            try screenshot(to: reportURL.appendingPathComponent("card-editor-without-hints.png"), window: popup)
+            store.closeCardPopup(); await settle()
+            canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: -500, y: 350), viewport: viewport, window: window))
+            try screenshot(to: reportURL.appendingPathComponent("narrow-card-single-connection.png"), window: window)
+            store.selectElements(Set(narrowIDs + [childID])); await settle()
+            guard canvas.selectionOutlineBounds == canvas.selectionResizeBounds,
+                  canvas.selectionResizeHandle != nil else {
+                throw SmokeError("Multi-selection lost its shared outline or resize control")
+            }
+            try screenshot(to: reportURL.appendingPathComponent("single-multi-selection-outline.png"), window: window)
+            for side in ConnectionPort.allCases {
+                store.closeProperties()
+                store.createBoard(name: "Card ghosts - " + side.rawValue)
+                let id = try require(store.createCard(at: MapPoint(x: -160, y: -70), blocks: [], header: "Explore this idea"), "No parent Card")
+                if side == .left || side == .right { store.inspectCard(id) }
+                await settle()
+                viewport.setZoom(0.75)
+                viewport.focus(center: MapPoint())
+                await settle()
+                let bounds = try require(canvas.cardBounds[id], "No Card shell")
+                let camera = viewport.cameraViewport
+                let pixel = viewport.worldToView(bounds.origin)
+                let inspectorOpen = store.isCardInspectorVisible
+                canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: bounds.midX, y: bounds.midY), viewport: viewport, window: window))
+                let ghosts = canvas.linkedCardGhostRects(for: id)
+                guard ghosts.count == 4, Set(ghosts.map(\.side)) == Set(ConnectionPort.allCases) else {
+                    throw SmokeError("Expected four Card ghost directions")
+                }
+                if side == .top { try screenshot(to: reportURL.appendingPathComponent("card-four-ghosts.png"), window: window) }
+                let ghost = try require(ghosts.first { $0.side == side }, "No directional ghost")
+                let point = CGPoint(x: ghost.rectangle.midX, y: ghost.rectangle.midY)
+                canvas.mouseDown(with: try mouse(.leftMouseDown, at: point, viewport: viewport, window: window))
+                canvas.mouseUp(with: try mouse(.leftMouseUp, at: point, viewport: viewport, window: window))
+                await settle()
+                let child = try require(store.currentBoard?.cards.last, "No linked Card")
+                guard store.currentBoard?.cards.count == 2, store.editor?.id == child.id,
+                      child.position == MapPoint(x: ghost.rectangle.minX, y: ghost.rectangle.minY),
+                      child.width == ghost.rectangle.width, child.height == ghost.rectangle.height, !child.isNote,
+                      store.currentBoard?.connections.count == 1,
+                      store.currentBoard?.connections.first?.type == .free,
+                      viewport.cameraViewport == camera, viewport.worldToView(bounds.origin) == pixel,
+                      store.isCardInspectorVisible == inspectorOpen else {
+                    throw SmokeError("Directional Card creation changed camera, template or properties visibility")
+                }
+                store.closeCardPopup()
+                await settle()
+                let childBounds = try require(canvas.cardBounds[child.id], "No linked Card shell")
+                canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: childBounds.midX, y: childBounds.midY), viewport: viewport, window: window))
+                let siblings = canvas.linkedCardGhostRects(for: id).filter { $0.side == side }
+                guard canvas.hoveredNodeID == id, siblings.count == 2,
+                      siblings.allSatisfy({ !$0.rectangle.intersects(childBounds) }) else {
+                    try screenshot(to: reportURL.appendingPathComponent("card-ghost-failure.png"), window: window)
+                    throw SmokeError("Card siblings failed for \(side.rawValue): hovered=\(String(describing: canvas.hoveredNodeID)), parent=\(id), child=\(childBounds), siblings=\(siblings)")
+                }
+                if side == .right { try screenshot(to: reportURL.appendingPathComponent("card-sibling-ghosts.png"), window: window) }
+            }
+            await store.flush()
+            guard store.saveStatus != .failed else { throw SmokeError("Card ghost save failed") }
+            try JSONSerialization.data(withJSONObject: ["success": true, "directions": 4,
+                "cameraAndPropertiesPreserved": true, "siblingsAvoidExistingCards": true,
+                "narrowGhostRepeatClickCreatesOneCardAndEdge": true, "sharedSelectionOutline": true], options: [.prettyPrinted])
+                .write(to: reportURL.appendingPathComponent("smoke-test.json"))
+            NSApp.terminate(nil)
+        } catch {
+            FileHandle.standardError.write(Data("Card ghost checks failed: \(error.localizedDescription)\n".utf8))
+            Darwin.exit(1)
+        }
     }
 
     private static func runShowcaseCapture(store: AppStore, reportURL: URL) async {
@@ -849,7 +1273,7 @@ enum AppSmokeTest {
             checks["template_manual_card_details_stays_at_bottom"] = abs(disclosureRect.maxY - shellBottom) < 1
             canvas.mouseMoved(with: try mouse(.mouseMoved, at: CGPoint(x: shell.midX, y: shell.minY + 20), viewport: viewport, window: window))
             let ghost = try require(canvas.linkedCardGhostRect(for: parentID), "No compact ghost")
-            checks["template_ghost_does_not_copy_tall_parent"] = ghost.height == ClueCardGeometry.minimumShellHeight && ghost.width == ClueCard.defaultWidth && ghost.height < shell.height
+            checks["template_ghost_matches_parent_shell"] = ghost.size == shell.size
             let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
             canvas.mouseDown(with: try mouse(.leftMouseDown, at: ghostPoint, viewport: viewport, window: window))
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, viewport: viewport, window: window)); await settle()
@@ -858,7 +1282,7 @@ enum AppSmokeTest {
             let form = try require(panel.contentView, "No child form")
             checks["template_child_has_only_one_corresponding_block_per_section"] = child.content.count == 1 && child.content[0].kind == .markdown
                 && child.details.count == 1 && child.details[0].kind == .text && child.content[0].text.isEmpty && child.details[0].text.isEmpty
-            checks["template_child_keeps_natural_dimensions"] = child.height == nil && child.width == ClueCard.defaultWidth && child.automaticallySizesWidth
+            checks["template_child_matches_preview_dimensions"] = child.height == ghost.height && child.width == ghost.width && !child.automaticallySizesWidth
             let title = try require(nativeViews(NSTextField.self, in: form).first { ($0.placeholderString ?? $0.placeholderAttributedString?.string) == "Source title" }, "No inherited gray title hint")
             checks["template_parent_title_is_only_a_gray_prompt"] = title.stringValue.isEmpty && child.header.isEmpty
             try screenshot(to: reportURL.appendingPathComponent("clue-map-linked-template-editor.png"), window: panel)
@@ -964,7 +1388,7 @@ enum AppSmokeTest {
             checks["interaction_hover_reveals_unselected_card_ports"] = canvas.hoveredNodeID == first && store.selectedElementIDs.isEmpty
                 && ConnectionPort.allCases.allSatisfy { canvas.portPoint(for: first, port: $0) != nil }
             let ghost = try require(canvas.linkedCardGhostRect(for: first), "No linked ghost")
-            checks["interaction_ghost_previews_a_compact_new_card"] = ghost.size == CGSize(width: ClueCard.defaultWidth, height: ClueCardGeometry.minimumShellHeight)
+            checks["interaction_ghost_matches_parent_shell"] = ghost.size == canvas.cardBounds[first]?.size
             try screenshot(to: reportURL.appendingPathComponent("clue-map-hover-ghost.png"), window: window)
             let ghostPoint = CGPoint(x: ghost.midX, y: ghost.midY)
             canvas.mouseMoved(with: try mouse(.mouseMoved, at: ghostPoint, viewport: viewport, window: window))
@@ -972,7 +1396,7 @@ enum AppSmokeTest {
             canvas.mouseUp(with: try mouse(.leftMouseUp, at: ghostPoint, viewport: viewport, window: window)); await settle()
             let child = try require(store.currentBoard?.cards.first { ![first, second, third].contains($0.id) }, "Ghost did not create a card")
             checks["interaction_ghost_creates_blank_unmarked_linked_card"] = child.header.isEmpty && child.content.isEmpty && !child.isNote
-                && child.width == ClueCard.defaultWidth && child.height == nil && store.currentBoard?.connections.contains { $0.connects(first, child.id) } == true
+                && child.width == ghost.width && child.height == ghost.height && store.currentBoard?.connections.contains { $0.connects(first, child.id) } == true
             checks["interaction_ghost_opens_card_editor"] = store.editor?.id == child.id && cardEditorWindow(in: window) != nil
             store.undo(); await settle()
             checks["interaction_linked_card_has_one_undo"] = store.currentBoard?.cards.count == 3 && store.currentBoard?.connections.isEmpty == true
@@ -2064,6 +2488,221 @@ enum AppSmokeTest {
         guard let root = main.contentView,
               findButton(in: root, identifier: "clue-map-card-inspector-close") != nil else { return nil }
         return main
+    }
+
+    private static func runSettingsLayoutChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            store.createBoard(name: "User-authored Board")
+            let originalID = try require(store.createCard(header: "Settings"), "No original Card")
+            let original = try require(store.currentBoard?.cards.first, "No original Card data")
+            store.updateCardPreset { $0.width = 380; $0.height = 180; $0.automaticallySizesWidth = false }
+            let newID = try require(store.createCard(at: MapPoint(x: 200, y: 100), header: "Custom size", staggered: false), "No custom Card")
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            let root = try require(window.contentView, "No main view")
+            let viewport = try require(findCanvas(in: root), "No Canvas")
+            viewport.setZoom(1)
+            checks["new_card_uses_default_width_and_height"] = viewport.canvas.cardBounds[newID]?.size == CGSize(width: 380, height: 180)
+            checks["old_card_geometry_and_content_preserved"] = store.currentBoard?.cards.first { $0.id == originalID } == original
+            let ghost = viewport.canvas.linkedCardGhostRects(for: originalID).first
+            checks["ghost_preview_matches_parent_shell"] = ghost?.rectangle.size == viewport.canvas.cardBounds[originalID]?.size
+            let textID = try require(store.createFrame(at: MapPoint(x: -200, y: -100), shape: .text), "No Text")
+            store.updateFrame(textID) { $0.text = "Position"; $0.width = 280; $0.height = 180 }
+            let filledID = try require(store.createPresetFrame(at: MapPoint(x: 200, y: -100)), "No filled Frame")
+            store.updateFrame(filledID) { $0.text = "Position"; $0.width = 280; $0.height = 180 }
+            for id in [textID, filledID] {
+                store.editFrame(id); await settle()
+                let frame = try require(store.currentFrame, "No selected Frame")
+                viewport.focus(center: MapPoint(x: frame.position.x + frame.width / 2, y: frame.position.y + frame.height / 2))
+                await settle()
+                let horizontal = try require(nativeViews(NSSegmentedControl.self, in: root).first {
+                    $0.segmentCount == 3 && $0.label(forSegment: 0) == "Left"
+                }, "No horizontal alignment control")
+                let vertical = try require(nativeViews(NSSegmentedControl.self, in: root).first {
+                    $0.segmentCount == 3 && $0.label(forSegment: 0) == "Top"
+                }, "No vertical alignment control")
+                for (x, h) in FrameTextHorizontalAlignment.allCases.enumerated() {
+                    for (y, v) in FrameTextVerticalAlignment.allCases.enumerated() {
+                        horizontal.selectedSegment = x
+                        if let action = horizontal.action { NSApp.sendAction(action, to: horizontal.target, from: horizontal) }
+                        vertical.selectedSegment = y
+                        if let action = vertical.action { NSApp.sendAction(action, to: vertical.target, from: vertical) }
+                        await settle()
+                        let updated = try require(store.currentFrame, "No aligned Frame")
+                        checks["\(id == textID ? "text" : "filled")_\(h.rawValue)_\(v.rawValue)"] = updated.textHorizontalAlignment == h
+                            && updated.textVerticalAlignment == v && updated.width == frame.width && updated.height == frame.height
+                            && updated.position == frame.position && updated.text == "Position"
+                        if h != .center && v != .center {
+                            try screenshot(to: reportURL.appendingPathComponent("\(id == textID ? "text" : "filled")-\(h.rawValue)-\(v.rawValue).png"), window: window)
+                        }
+                    }
+                }
+            }
+            store.selectCard(originalID); store.changeLayer(.bringToFront)
+            let newest = try require(store.createFrame(shape: .ellipse), "No newest element")
+            checks["new_element_is_above_previous_frontmost_element"] = store.currentBoard?.orderedElementIDs.last == newest
+            store.clearSelection(); await settle()
+            func settingsItem(in menu: NSMenu) -> NSMenuItem? {
+                for item in menu.items {
+                    if ["Settings…", "Settings...", "Settings"].contains(item.title) { return item }
+                    if let child = item.submenu, let found = settingsItem(in: child) { return found }
+                }
+                return nil
+            }
+            if let menu = NSApp.mainMenu, let item = settingsItem(in: menu), let action = item.action {
+                NSApp.sendAction(action, to: item.target, from: item)
+            } else { NSApp.sendAction(NSSelectorFromString("showSettingsWindow:"), to: nil, from: nil) }
+            await settle()
+            let settings = try require(NSApp.windows.first {
+                $0.isVisible && $0 !== window && $0.level == .normal
+                    && ($0.contentView?.bounds.width ?? 0) > 350 && ($0.contentView?.bounds.height ?? 0) > 300
+            }, "No Settings")
+            let settingsRoot = try require(settings.contentView, "No Settings content")
+            try screenshot(to: reportURL.appendingPathComponent("settings-en.png"), window: settings)
+            func chooseLanguage(_ label: String) throws {
+                let picker = try require(nativeViews(NSSegmentedControl.self, in: settingsRoot).first {
+                    $0.segmentCount == 2 && $0.label(forSegment: 0) == "English" && $0.label(forSegment: 1) == "中文"
+                }, "No language picker")
+                picker.selectedSegment = label == "English" ? 0 : 1
+                guard let action = picker.action else { throw SmokeError("No language picker action") }
+                NSApp.sendAction(action, to: picker.target, from: picker)
+            }
+            let before = store.workspace
+            try chooseLanguage("中文"); await settle()
+            AppLocalization.shared.refreshSystemUI()
+            let titles = NSApp.mainMenu?.items.map(\.title) ?? []
+            checks["language_picker_updates_language"] = store.language == .chinese
+            checks["global_menus_are_chinese"] = ["文件", "编辑", "视图", "窗口"].allSatisfy { titles.contains($0) }
+            checks["global_menus_remain_unique"] = Set(titles).count == titles.count
+            checks["language_preserves_all_user_data"] = store.workspace == before
+            try JSONSerialization.data(withJSONObject: titles, options: [.prettyPrinted]).write(to: reportURL.appendingPathComponent("menus-zh.json"))
+            try screenshot(to: reportURL.appendingPathComponent("settings-zh.png"), window: settings)
+            try screenshot(to: reportURL.appendingPathComponent("canvas-zh.png"), window: window)
+            try chooseLanguage("English"); await settle()
+            AppLocalization.shared.refreshSystemUI()
+            let english = NSApp.mainMenu?.items.map(\.title) ?? []
+            checks["language_switches_back_to_english"] = store.language == .english && english.contains("File") && english.contains("Edit")
+            settings.close()
+            await store.flush()
+            let saved = try require(try await store.repository.load(), "No saved workspace")
+            checks["alignment_and_layers_persist"] = saved.boards.last?.frames.first { $0.id == filledID }?.textHorizontalAlignment == .right
+                && saved.boards.last?.frames.first { $0.id == filledID }?.textVerticalAlignment == .bottom
+                && saved.boards.last?.orderedElementIDs.last == newest
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let report: [String: Any] = ["success": success, "checks": checks, "messages": messages]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"))
+        }
+        Darwin.exit(success ? 0 : 1)
+    }
+
+    private static func runCanvasProductivityChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        let clipboard = NSPasteboard.general
+        let previousItems = clipboard.pasteboardItems?.map { item in
+            item.types.compactMap { type in item.data(forType: type).map { (type, $0) } }
+        } ?? []
+        func restoreClipboard() {
+            clipboard.clearContents()
+            let items = previousItems.map { values in
+                let item = NSPasteboardItem()
+                for (type, data) in values { item.setData(data, forType: type) }
+                return item
+            }
+            clipboard.writeObjects(items)
+        }
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            store.createBoard(name: "Canvas workflows")
+            let source = try require(store.createCard(blocks: [ContentBlock(kind: .text, text: "A complete copy keeps its appearance and size.")],
+                header: "Original Card"), "No source Card")
+            var original = try require(store.currentBoard?.cards.first { $0.id == source }, "No source data")
+            original.details = [ContentBlock(kind: .text, text: "Supporting details are copied too.")]
+            original.references = "Separate source references"
+            original.headerTextStyle = TextStyle(size: 20, weight: .bold)
+            store.saveCard(original)
+            store.resizeCard(source, width: 244, height: 270, final: true)
+            store.moveCard(source, to: MapPoint(x: -320, y: -200), final: true)
+            store.toggleDetails(source)
+            let target = try require(store.createCard(header: "Align this Card"), "No alignment Card")
+            store.resizeCard(target, width: 244, height: 270, final: true)
+            store.moveCard(target, to: MapPoint(x: 220, y: 180), final: true)
+            store.clearSelection()
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            let root = try require(window.contentView, "No main view")
+            let viewport = try require(findCanvas(in: root), "No Canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint()); await settle()
+            let canvas = viewport.canvas
+            let start = CGPoint(x: 250, y: 200), end = CGPoint(x: -286, y: 200)
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: start, viewport: viewport, window: window))
+            canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, viewport: viewport, window: window))
+            checks["drag_snaps_left_edges"] = canvas.cardBounds[target]?.minX == canvas.cardBounds[source]?.minX
+            checks["drag_displays_alignment_guide"] = !canvas.alignmentGuides.isEmpty
+            try screenshot(to: reportURL.appendingPathComponent("alignment-guide.png"), window: window)
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, viewport: viewport, window: window))
+            checks["release_removes_alignment_guide"] = canvas.alignmentGuides.isEmpty
+            store.selectCard(source); await settle()
+            window.makeFirstResponder(canvas)
+            func command(_ character: String, keyCode: UInt16) throws -> NSEvent {
+                try require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: character, charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode), "No command event")
+            }
+            let sourceShell = try require(canvas.cardBounds[source], "No source shell")
+            let sourceFull = try require(canvas.fullCardBounds[source], "No source Details")
+            checks["native_command_copy"] = canvas.performKeyEquivalent(with: try command("c", keyCode: 8))
+                && clipboard.data(forType: AppStore.canvasClipboardType) != nil
+            checks["native_command_paste"] = canvas.performKeyEquivalent(with: try command("v", keyCode: 9))
+            await settle()
+            let pasted = try require(store.selectedCardID, "No pasted Card")
+            checks["copy_keeps_rendered_shell_and_details_size"] = pasted != source
+                && canvas.cardBounds[pasted]?.size == sourceShell.size && canvas.fullCardBounds[pasted]?.size == sourceFull.size
+            checks["copy_keeps_typography_and_references"] = store.currentBoard?.cards.first { $0.id == pasted }?.headerTextStyle == original.headerTextStyle
+                && store.currentBoard?.cards.first { $0.id == pasted }?.references == original.references
+            try screenshot(to: reportURL.appendingPathComponent("copied-cards.png"), window: window)
+            let blank = CGPoint(x: 400, y: -240)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try mouse(type, at: blank, viewport: viewport, window: window, clickCount: 2)
+                if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+            }
+            await settle()
+            checks["empty_double_click_defaults_to_card"] = store.currentBoard?.cards.count == 4 && store.editor != nil
+            let popup = try require(NSApp.windows.first { $0.isVisible && $0.accessibilityLabel() == "Card editor" }, "No new Card popup")
+            let form = try require(popup.contentView, "No popup form")
+            let cardID = try require(store.editor?.id, "No new Card ID")
+            let sizeID = "clue-map-header-font-" + cardID.uuidString + "-size"
+            checks["title_font_initially_collapsed"] = !nativeViews(NSTextField.self, in: form).contains { $0.identifier?.rawValue == sizeID }
+            try screenshot(to: reportURL.appendingPathComponent("title-font-collapsed.png"), window: popup)
+            checks["title_font_disclosure_opens"] = pressAccessibleButton(in: form, label: "Font")
+            await settle()
+            checks["title_font_controls_appear_without_materializing_style"] = nativeViews(NSTextField.self, in: form).contains { $0.identifier?.rawValue == sizeID }
+                && store.currentBoard?.cards.first { $0.id == cardID }?.headerTextStyle == nil
+            try screenshot(to: reportURL.appendingPathComponent("title-font-expanded.png"), window: popup)
+            store.closeCardPopup(); store.canvasCreationKind = .ellipse; await settle()
+            let shapePoint = CGPoint(x: 400, y: 350)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try mouse(type, at: shapePoint, viewport: viewport, window: window, clickCount: 2)
+                if type == .leftMouseDown { canvas.mouseDown(with: event) } else { canvas.mouseUp(with: event) }
+            }
+            await settle()
+            checks["configured_empty_double_click_creates_ellipse"] = store.currentFrame?.shape == .ellipse
+            store.closeFrameInspector()
+            await store.flush()
+            checks["workspace_persists"] = store.saveStatus != .failed
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        let report: [String: Any] = ["success": success, "checks": checks, "messages": messages]
+        if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: reportURL.appendingPathComponent("smoke-test.json"))
+        }
+        restoreClipboard()
+        Darwin.exit(success ? 0 : 1)
     }
 
     private static func pressAccessibleButton(in view: NSView, label: String) -> Bool {

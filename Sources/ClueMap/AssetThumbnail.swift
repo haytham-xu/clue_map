@@ -32,6 +32,7 @@ final class ThumbnailCache {
 }
 
 struct AssetThumbnail: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let assetID: String
     let assets: AssetRepository
     var height: CGFloat = MapTheme.imageHeight
@@ -49,7 +50,7 @@ struct AssetThumbnail: View {
             if let image {
                 Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).padding(contentInset * renderScale)
             } else if failed {
-                Label("Image unavailable", systemImage: "photo").font(.system(size: 11 * renderScale)).foregroundStyle(.secondary)
+                Label(L10n.text("Image unavailable"), systemImage: "photo").font(.system(size: 11 * renderScale)).foregroundStyle(.secondary)
             } else { ProgressView().controlSize(.small) }
         }
         .frame(height: height)

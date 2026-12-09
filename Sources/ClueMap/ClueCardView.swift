@@ -17,6 +17,7 @@ extension EnvironmentValues {
 }
 
 struct ClueCardView: View {
+    @ObservedObject private var localization = AppLocalization.shared
     let card: ClueCard
     let selected: Bool
     let assets: AssetRepository
@@ -137,12 +138,12 @@ struct ClueCardView: View {
             HStack(spacing: 7 * scale) {
                 Image(systemName: card.isDetailsExpanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 9 * scale, weight: .semibold)).frame(width: 12 * scale)
-                Text("Details").font(.system(size: 11 * scale, weight: .medium))
+                Text(L10n.text("Details")).font(.system(size: 11 * scale, weight: .medium))
                 if !detailsBlocks.isEmpty {
                     Text("\(detailsBlocks.count)").font(.system(size: 10 * scale)).foregroundStyle(.tertiary)
                 }
                 Spacer()
-                Text(card.isDetailsExpanded ? "Collapse" : "Expand").font(.system(size: 10 * scale)).foregroundStyle(.tertiary)
+                Text(card.isDetailsExpanded ? L10n.text("Collapse") : L10n.text("Expand")).font(.system(size: 10 * scale)).foregroundStyle(.tertiary)
             }
             .foregroundStyle(.secondary).padding(.horizontal, MapTheme.cardPadding * scale)
             .allowsHitTesting(false)
@@ -162,6 +163,8 @@ struct ClueCardView: View {
         case .markdown:
             MarkdownBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
                 .foregroundStyle(.primary.opacity(0.80))
+        case .code:
+            CodeBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
@@ -170,7 +173,7 @@ struct ClueCardView: View {
             if let assetID = block.assetID {
                 AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight ?? MapTheme.imageHeight * scale,
                                contentInset: mediaOnly ? 0 : 3)
-                    .allowsHitTesting(false).accessibilityLabel("Image")
+                    .allowsHitTesting(false).accessibilityLabel(L10n.text("Image"))
             }
         case .video:
             if let assetID = block.assetID {
@@ -185,6 +188,7 @@ struct ClueCardView: View {
 /// Native button receives the actual click before the hosting view can change
 /// selection. The SwiftUI row supplies its visuals; this target supplies tracking.
 private struct NativeDisclosureHitTarget: NSViewRepresentable {
+    @ObservedObject private var localization = AppLocalization.shared
     let cardID: UUID
     let expanded: Bool
     let action: () -> Void
@@ -200,10 +204,10 @@ private struct NativeDisclosureHitTarget: NSViewRepresentable {
     }
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.action = action
-        button.setAccessibilityLabel(expanded ? "Collapse details" : "Expand details")
+        button.setAccessibilityLabel(L10n.text(expanded ? "Collapse details" : "Expand details"))
         button.setAccessibilityIdentifier("clue-map-disclosure-\(cardID.uuidString)")
-        button.setAccessibilityValue(expanded ? "Expand" : "Collapsed")
-        button.toolTip = expanded ? "Collapse details" : "Expand details"
+        button.setAccessibilityValue(L10n.text(expanded ? "Expand" : "Collapsed"))
+        button.toolTip = L10n.text(expanded ? "Collapse details" : "Expand details")
     }
     @MainActor final class Coordinator: NSObject {
         var action: () -> Void
