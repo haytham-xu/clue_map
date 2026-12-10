@@ -4,6 +4,46 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct LinkedCardTemplateTests {
+    @Test func removingLastContentResetsCanvasHeightAndUndoRestoresTheWholeEdit() async throws {
+        let parent = ClueCard(header: "Only the title remains", content: [ContentBlock(kind: .text, text: "Body to remove")],
+            details: [ContentBlock(kind: .text, text: "Keep these details")], width: 260, height: 420)
+        try await withStore(parent: parent) { store in
+            let owner = try #require(store.currentBoard?.id)
+            let reference = NoteID(boardID: owner, cardID: parent.id)
+            let session = CardDraftSession(card: parent, location: reference,
+                editorSave: { store.saveEditorDraft($0, draft: $1, destinationBoardID: $2, final: $3, geometryEdits: $4) },
+                save: { _ in })
+            session.draft.content.removeAll()
+            session.collapseRemovedContent(from: parent)
+            #expect(session.draft.height == nil && session.geometryEdits == [.height])
+            #expect(ClueCardGeometry.fixedShellHeight(session.draft) == ClueCardGeometry.minimumHeight(session.draft))
+            session.checkpoint(); session.requestSave()
+            #expect(store.card(for: reference)?.height == nil && store.card(for: reference)?.content.isEmpty == true)
+            #expect(store.card(for: reference)?.details == parent.details)
+            store.undo()
+            #expect(store.card(for: reference) == parent)
+            store.redo()
+            #expect(store.card(for: reference)?.height == nil && store.card(for: reference)?.content.isEmpty == true)
+            await store.flush()
+            let reopened = try await store.repository.load()
+            #expect(reopened?.boards.first?.cards.first?.height == nil)
+        }
+    }
+
+    @Test func explicitHeightAndUnchangedHeaderOnlyGeometryAreNotDiscarded() {
+        let original = ClueCard(header: "Title", content: [ContentBlock(kind: .text, text: "Body")], height: 300)
+        let session = CardDraftSession(card: original, save: { _ in })
+        #expect(session.updateGeometry(.height, value: 500))
+        session.draft.content = []
+        session.collapseRemovedContent(from: original)
+        #expect(session.draft.height == 500)
+        let headerOnly = ClueCard(header: "Title", height: 300)
+        let unchanged = CardDraftSession(card: headerOnly, save: { _ in })
+        unchanged.draft.header = "Renamed"
+        unchanged.collapseRemovedContent(from: headerOnly)
+        #expect(unchanged.draft.height == 300 && unchanged.geometryEdits.isEmpty)
+    }
+
     @Test func templateCopiesOnlyFirstSectionKindsAndPreviewDimensionsWithoutParentData() async throws {
         let parent = ClueCard(header: "Source title", content: [ContentBlock(kind: .markdown, text: "# Private source"), ContentBlock(kind: .image, assetID: UUID().uuidString + ".png")],
             details: [ContentBlock(kind: .link, text: "A source", url: "https://example.com"), ContentBlock(kind: .text, text: "Extra")],

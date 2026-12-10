@@ -69,7 +69,8 @@ struct CardEditor: View {
                     .background(Color(nsColor: .windowBackgroundColor))
             }
         }
-        .onChange(of: session.draft) { _, _ in
+        .onChange(of: session.draft) { previous, _ in
+            if !isNotes, session.draft != currentCard { session.collapseRemovedContent(from: previous) }
             scheduleCheckpoint()
         }
         .onChange(of: session.destinationBoardID) { _, _ in
@@ -161,6 +162,7 @@ struct CardEditor: View {
                         HStack(alignment: .top) {
                             TextField(L10n.text("Title"), text: $session.draft.header, axis: .vertical)
                                 .textFieldStyle(.plain).font(TextStyleResolver.swiftUIFont(session.draft.headerTextStyle, size: 26, weight: .semibold))
+                                .foregroundStyle(TextStyleResolver.color(session.draft.headerTextStyle?.color) ?? .primary)
                                 .accessibilityIdentifier("clue-map-note-title")
                             titleFontToggle
                         }
@@ -175,6 +177,7 @@ struct CardEditor: View {
                                       prompt: Text(titlePrompt).foregroundStyle(.secondary))
                                 .textFieldStyle(.roundedBorder).focused($titleFocused)
                                 .font(.system(size: 13))
+                                .foregroundStyle(TextStyleResolver.color(session.draft.headerTextStyle?.color) ?? .primary)
                                 .onChange(of: titleFocused) { _, focused in
                                     if focused { headerHintDismissed = true }
                                 }
@@ -414,6 +417,7 @@ private struct EditorBlockRow: View {
     let chooseMedia: (Bool) -> Void
     @State private var hovering = false
     @State private var fontExpanded = false
+    @State private var selectedTextRange = NSRange(location: 0, length: 0)
     private var isNotes: Bool { presentation == .notes }
     private var quietText: Bool { isNotes && block.kind == .text }
 
@@ -450,10 +454,21 @@ private struct EditorBlockRow: View {
         switch block.kind { case .text: return "Text"; case .markdown: return "Markdown"; case .code: return "Code"; case .link: return "Link"; case .image: return "Image"; case .video: return "Video" }
     }
     private var fontControls: some View {
-        TextStyleControls(title: L10n.text("Typography"), style: $block.textStyle,
+        VStack(alignment: .leading, spacing: 12) {
+            TextStyleControls(title: L10n.text("Typography"), style: $block.textStyle,
             defaultSize: isNotes ? 15 : (block.kind == .link ? 12 : 13),
             defaultWeight: block.kind == .link ? .medium : .regular,
             identifierPrefix: "clue-map-block-font-" + block.id.uuidString)
+            if block.kind == .text || block.kind == .code {
+                ColorPresetPicker(title: L10n.text("Selected text color"), selection: selectedTextColor,
+                    identifierPrefix: "clue-map-block-selection-color-" + block.id.uuidString)
+                Button(L10n.text("Reset selected text color")) {
+                    block.textColorRanges = TextColorRange.replacing(block.textColorRanges,
+                        selection: selectedTextRange, with: nil, utf16Length: block.text.utf16.count)
+                }.disabled(selectedTextRange.length == 0)
+                    .accessibilityIdentifier("clue-map-block-selection-color-reset-" + block.id.uuidString)
+            }
+        }
     }
     private var symbol: String {
         switch block.kind { case .text: return "text.alignleft"; case .markdown: return "textformat"; case .code: return "chevron.left.forwardslash.chevron.right"; case .link: return "link"; case .image: return "photo"; case .video: return "video" }
@@ -466,12 +481,14 @@ private struct EditorBlockRow: View {
                 identifier: (isNotes ? "clue-map-note-" : "clue-map-editor-") + block.kind.rawValue + "-" + block.id.uuidString,
                 maximumHeight: maximumBlockHeight, requestsFocus: focusedBlockID.wrappedValue == block.id,
                 didFocus: { focusedBlockID.wrappedValue = block.id }, textStyle: block.textStyle,
-                monospaced: block.kind == .markdown || block.kind == .code, defaultFontSize: isNotes ? 15 : 13)
+                monospaced: block.kind == .markdown || block.kind == .code, defaultFontSize: isNotes ? 15 : 13,
+                colorRanges: $block.textColorRanges, selectedRange: $selectedTextRange)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(5).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
         case .link:
             TextField(L10n.text("Display name (optional)"), text: $block.text).textFieldStyle(.roundedBorder)
                 .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13))
+                .foregroundStyle(TextStyleResolver.color(block.textStyle?.color) ?? .primary)
                 .accessibilityIdentifier("clue-map-link-name-\(block.id.uuidString)")
             TextField(L10n.text("https://…"), text: $block.url).textFieldStyle(.roundedBorder)
                 .focused(focusedBlockID, equals: block.id)
@@ -482,6 +499,7 @@ private struct EditorBlockRow: View {
                     if block.linkDisplayMode == .preview, let linkPreviews {
                         LinkPreviewRefreshButton(block: block, linkPreviews: linkPreviews)
                     }
+
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     linkModePicker
@@ -504,6 +522,19 @@ private struct EditorBlockRow: View {
             if let id = block.assetID { VideoPreview(assetID: id, assets: assets).frame(height: isNotes ? 240 : 180) }
             else { Button(L10n.text("Choose a video")) { chooseMedia(true) }.accessibilityIdentifier("clue-map-choose-video-" + block.id.uuidString) }
         }
+    }
+
+    private var selectedTextColor: Binding<Color> {
+        Binding(get: {
+            let end = selectedTextRange.location + selectedTextRange.length
+            return block.textColorRanges.first(where: {
+                $0.location <= selectedTextRange.location && $0.location + $0.length >= end
+            }).flatMap { TextStyleResolver.color($0.color) } ?? Color(nsColor: .labelColor)
+        }, set: { value in
+            guard let color = TextStyleResolver.connectionColor(NSColor(value)) else { return }
+            block.textColorRanges = TextColorRange.replacing(block.textColorRanges,
+                selection: selectedTextRange, with: color, utf16Length: block.text.utf16.count)
+        })
     }
 
     private var linkModePicker: some View {

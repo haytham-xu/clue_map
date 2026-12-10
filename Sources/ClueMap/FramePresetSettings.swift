@@ -4,7 +4,7 @@ import Foundation
 struct FramePresetSettings: Codable, Equatable {
     static let preferenceKey = "filledFramePreset"
     var width: Double = 140
-    var height: Double = 60
+    var height: Double = 64
     var appearance = ConnectionAppearance(width: 1.5,
         color: ConnectionColor(red: 0.333, green: 0.333, blue: 0.333),
         opacity: 1, pattern: .solid)

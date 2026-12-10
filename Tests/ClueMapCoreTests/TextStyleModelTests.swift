@@ -4,24 +4,71 @@ import Testing
 
 struct TextStyleModelTests {
     @Test func optionalTypographyRoundTripsForEveryAuthoredTextRole() throws {
-        let header = TextStyle(family: "Avenir Next", size: 28, weight: .heavy)
+        let header = TextStyle(family: "Avenir Next", size: 28, weight: .heavy, color: ConnectionColor(red: 0.8, green: 0.1, blue: 0.2))
         let body = TextStyle(size: 18, weight: .light)
+        let local = [TextColorRange(location: 1, length: 2, color: ConnectionColor(red: 0.2, green: 0.4, blue: 0.8))]
         let reference = TextStyle(family: "Menlo", size: 12)
-        let card = ClueCard(header: "Clue", content: [ContentBlock(kind: .text, text: "Body", textStyle: body),
+        let card = ClueCard(header: "Clue", content: [ContentBlock(kind: .text, text: "Body", textStyle: body, textColorRanges: local),
             ContentBlock(kind: .link, text: "Source", url: "https://example.com", textStyle: header)],
             details: [ContentBlock(kind: .markdown, text: "**Details**", textStyle: body)],
             position: MapPoint(x: -20, y: 30), width: 230, height: 160, references: "Source notes", isNote: true,
             automaticallySizesWidth: false, headerTextStyle: header, referencesTextStyle: reference)
         let frame = ClueFrame(title: "Category", position: MapPoint(x: -60, y: -70), width: 500, height: 320,
             shape: .diamond, text: "Center text", titlePosition: .bottomCenter, titlePlacement: .inside,
-            titleTextStyle: header, textStyle: body)
+            titleTextStyle: header, textStyle: body, textColorRanges: local)
         let board = ClueBoard(name: "Typography", cards: [card], references: "Board sources", frames: [frame], referencesTextStyle: reference)
         let document = WorkspaceDocument(selectedBoardID: board.id, boards: [board])
         let result = try JSONDecoder().decode(WorkspaceDocument.self, from: JSONEncoder().encode(document))
         #expect(result == document && result.boards[0].cards[0].hasValidTextStyles)
+        #expect(result.boards[0].cards[0].content[0].textColorRanges == local)
         #expect(try JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(TextStyle())) == TextStyle())
         for weight in TextFontWeight.allCases {
             #expect(try JSONDecoder().decode(TextStyle.self, from: JSONEncoder().encode(TextStyle(weight: weight))).weight == weight)
+        }
+    }
+
+    @Test func selectedColorRangesReplaceSelectionAndUseUTF16Coordinates() {
+        let red = ConnectionColor(red: 1, green: 0, blue: 0)
+        let blue = ConnectionColor(red: 0, green: 0, blue: 1)
+        let original = [TextColorRange(location: 0, length: 6, color: red)]
+        let selected = TextColorRange.replacing(original, selection: NSRange(location: 2, length: 2), with: blue, utf16Length: 6)
+        #expect(selected == [
+            TextColorRange(location: 0, length: 2, color: red),
+            TextColorRange(location: 2, length: 2, color: blue),
+            TextColorRange(location: 4, length: 2, color: red)
+        ])
+        #expect(TextColorRange.replacing(selected, selection: NSRange(location: 2, length: 2), with: nil, utf16Length: 6) == [
+            TextColorRange(location: 0, length: 2, color: red), TextColorRange(location: 4, length: 2, color: red)
+        ])
+        let emoji = "A😀B"
+        #expect(ClueCard.validColorRanges([TextColorRange(location: 1, length: 2, color: blue)], for: emoji))
+        #expect(!ClueCard.validColorRanges([TextColorRange(location: 1, length: 4, color: blue)], for: emoji))
+    }
+
+    @Test func legacySchemaSeventeenKeepsInheritedColorsAndCurrentSchemaIsEighteen() throws {
+        #expect(WorkspaceDocument.currentSchemaVersion == 18)
+        let legacy = WorkspaceDocument(schemaVersion: 17, boards: [ClueBoard(name: "Legacy",
+            cards: [ClueCard(header: "Title", content: [ContentBlock(kind: .text, text: "Body")])])])
+        let encoded = try JSONEncoder().encode(legacy)
+        let decoded = try JSONDecoder().decode(WorkspaceDocument.self, from: encoded)
+        #expect(decoded.boards[0].cards[0].content[0].textStyle?.color == nil)
+        #expect(decoded.boards[0].cards[0].content[0].textColorRanges.isEmpty)
+    }
+
+    @Test func frameColorRangesUseValidatedUTF16Coordinates() throws {
+        let text = "A😀B"
+        let frame = ClueFrame(shape: .roundedRectangle, text: text,
+            fillColor: ConnectionColor(red: 0.8, green: 0.7, blue: 0.6),
+            textColorRanges: [TextColorRange(location: 1, length: 2, color: ConnectionColor(red: 0.2, green: 0.4, blue: 0.8))])
+        let encoded = try JSONEncoder().encode(frame)
+        let decoded = try JSONDecoder().decode(ClueFrame.self, from: encoded)
+        #expect(decoded == frame)
+        #expect(ClueCard.validColorRanges(decoded.textColorRanges, for: text))
+        var invalid = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        invalid["textColorRanges"] = [["location": 1, "length": 4,
+            "color": ["red": 0.2, "green": 0.4, "blue": 0.8]]]
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ClueFrame.self, from: JSONSerialization.data(withJSONObject: invalid))
         }
     }
 

@@ -202,7 +202,7 @@ import Testing
             actions: CanvasActions(selectCard: { _ in }, selectConnection: { _ in }, moveCard: { _, _, _ in }, connect: { _, _, _, _ in connect() },
                 editCard: edit, toggleDetails: { _ in }, deleteSelection: {}, paste: { _ in }, dropFiles: { _, _, _ in },
                 viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, editFrame: editFrame,
-                selectElements: { _ in }, moveElements: { _, _ in }, updateTextFrame: { _, _ in }, resizeElements: resize, cancelElementResize: cancel),
+                selectElements: { _ in }, moveElements: { _, _ in }, updateTextFrame: { _, _, _ in }, resizeElements: resize, cancelElementResize: cancel),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
                 edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) }, selectedElementIDs: selected, editTrigger: trigger)
     }

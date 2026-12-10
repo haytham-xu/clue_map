@@ -185,6 +185,7 @@ struct MarkdownBlockView: View {
     private func inline(_ value: String, size: CGFloat? = nil, weight: NSFont.Weight = .regular) -> some View {
         Text(MarkdownDocument.inline(value)).font(TextStyleResolver.swiftUIFont(textStyle, size: size ?? fontSize, weight: weight,
             scale: scale, sizeMultiplier: (size ?? fontSize) / fontSize)).lineSpacing(4 * scale)
+            .foregroundStyle(TextStyleResolver.color(textStyle?.color) ?? .primary)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -204,9 +205,13 @@ struct CodeBlockView: View {
     var fontSize: CGFloat = 13
     var scale: CGFloat = 1
     var textStyle: TextStyle?
+    var colorRanges: [TextColorRange] = []
     var body: some View {
         if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            Text(verbatim: source).font(TextStyleResolver.swiftUIFont(textStyle, size: fontSize, scale: scale, monospaced: true))
+            Text(TextStyleResolver.attributedText(source, ranges: colorRanges, base: textStyle?.color.map {
+                NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1)
+            } ?? NSColor.labelColor))
+                .font(TextStyleResolver.swiftUIFont(textStyle, size: fontSize, scale: scale, monospaced: true))
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(8 * scale)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5 * scale))

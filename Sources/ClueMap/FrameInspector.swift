@@ -5,6 +5,7 @@ import SwiftUI
 struct FrameInspector: View {
     @ObservedObject private var localization = AppLocalization.shared
     @ObservedObject var store: AppStore
+    @State private var selectedTextRange = NSRange(location: 0, length: 0)
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -39,11 +40,23 @@ struct FrameInspector: View {
                             Text(frame.shape == .text ? L10n.text("Text") : L10n.text("Center text")).font(.system(size: 12, weight: .medium))
                             GrowingCardTextEditor(text: binding(\.text, fallback: frame.text),
                                 identifier: "clue-map-frame-text", maximumHeight: store.maximumEditorBlockHeight,
-                                textStyle: frame.textStyle)
+                                textStyle: frame.textStyle, colorRanges: binding(\.textColorRanges, fallback: frame.textColorRanges),
+                                selectedRange: $selectedTextRange)
                                 .fixedSize(horizontal: false, vertical: true).id(frame.id)
                                 .padding(6).background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
                             TextStyleControls(title: L10n.text("Text font"), style: binding(\.textStyle, fallback: frame.textStyle),
                                 defaultSize: 16, identifierPrefix: "clue-map-frame-text-font").id(frame.id)
+                            if frame.shape == .roundedRectangle, frame.fillColor != nil {
+                                ColorPresetPicker(title: L10n.text("Selected text color"), selection: selectedTextColor(frame),
+                                    identifierPrefix: "clue-map-frame-selection-color-" + frame.id.uuidString)
+                                Button(L10n.text("Reset selected text color")) {
+                                    store.updateFrame(frame.id) {
+                                        $0.textColorRanges = TextColorRange.replacing($0.textColorRanges,
+                                            selection: selectedTextRange, with: nil, utf16Length: $0.text.utf16.count)
+                                    }
+                                }.disabled(selectedTextRange.length == 0)
+                                    .accessibilityIdentifier("clue-map-frame-selection-color-reset-" + frame.id.uuidString)
+                            }
                             FrameTextAlignmentControls(horizontal: binding(\.textHorizontalAlignment, fallback: frame.textHorizontalAlignment),
                                 vertical: binding(\.textVerticalAlignment, fallback: frame.textVerticalAlignment))
                         }
@@ -158,6 +171,20 @@ struct FrameInspector: View {
         }, set: { value in
             guard store.currentBoard?.id == boardID, store.selectedFrameID == frameID, let id = frameID else { return }
             store.updateFrame(id, coalescing: true) { $0[keyPath: keyPath] = value }
+        })
+    }
+    private func selectedTextColor(_ frame: ClueFrame) -> Binding<Color> {
+        Binding(get: {
+            let end = selectedTextRange.location + selectedTextRange.length
+            return frame.textColorRanges.first(where: {
+                $0.location <= selectedTextRange.location && $0.location + $0.length >= end
+            }).flatMap { TextStyleResolver.color($0.color) } ?? Color(nsColor: .labelColor)
+        }, set: { value in
+            guard let color = TextStyleResolver.connectionColor(NSColor(value)) else { return }
+            store.updateFrame(frame.id) {
+                $0.textColorRanges = TextColorRange.replacing($0.textColorRanges,
+                    selection: selectedTextRange, with: color, utf16Length: $0.text.utf16.count)
+            }
         })
     }
     private func number(_ title: String, keyPath: WritableKeyPath<ClueFrame, Double>, fallback: Double) -> some View {

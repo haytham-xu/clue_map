@@ -15,7 +15,7 @@ import Testing
         let id = try #require(store.createPresetFrame(at: MapPoint(x: 200, y: 100)))
         let frame = try #require(store.currentFrame)
         #expect(frame.id == id && frame.shape == .roundedRectangle && frame.title.isEmpty && frame.text.isEmpty)
-        #expect(frame.width == 140 && frame.height == 60 && frame.position == MapPoint(x: 130, y: 70))
+        #expect(frame.width == 140 && frame.height == 64 && frame.position == MapPoint(x: 130, y: 68))
         #expect(frame.cornerRadius == 10)
         #expect(frame.fillColor == ConnectionColor(red: 1, green: 1, blue: 1) && frame.fillOpacity == 1)
         #expect(frame.appearance.pattern == .solid && frame.appearance.opacity == 1 && frame.appearance.width == 1.5)
@@ -67,6 +67,22 @@ import Testing
         let corrupt = AppStore(directoryURL: directory, preferences: preferences)
         #expect(corrupt.errorMessage != nil && corrupt.framePreset == FramePresetSettings())
         #expect(preferences.data(forKey: FramePresetSettings.preferenceKey) == Data("invalid".utf8))
+    }
+
+    @Test func previousBuiltInHeightMigratesWithoutDiscardingOtherPresetValues() throws {
+        let suite = "ClueMapFramePresetHeightMigration-" + UUID().uuidString
+        let preferences = try #require(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        var old = FramePresetSettings()
+        old.height = 60
+        old.fillOpacity = 0.6
+        preferences.set(try JSONEncoder().encode(old), forKey: FramePresetSettings.preferenceKey)
+
+        let store = AppStore(directoryURL: FileManager.default.temporaryDirectory, preferences: preferences)
+        #expect(store.framePreset.width == 140 && store.framePreset.height == 64)
+        #expect(store.framePreset.fillOpacity == 0.6)
+        #expect(try JSONDecoder().decode(FramePresetSettings.self,
+            from: #require(preferences.data(forKey: FramePresetSettings.preferenceKey))).height == 64)
     }
 
     @Test func toolbarHasFourDirectOrderedActionsInBothSizes() {

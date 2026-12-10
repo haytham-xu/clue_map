@@ -10,6 +10,18 @@ import Foundation
 @MainActor
 enum AppSmokeTest {
     static func run(store: AppStore, reportURL: URL) async {
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-details-layer") {
+            await runDetailsLayerChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-workspace-interface") {
+            await runWorkspaceInterfaceChecks(store: store, reportURL: reportURL)
+            return
+        }
+        if ProcessInfo.processInfo.arguments.contains("--smoke-test-search-height") {
+            await runSearchAndHeightChecks(store: store, reportURL: reportURL)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--smoke-test-native-input") {
             await runNativeInputChecks(store: store, reportURL: reportURL)
             return
@@ -474,7 +486,7 @@ enum AppSmokeTest {
             let viewport = try require(findCanvas(in: root), "No typography canvas")
             viewport.setZoom(1); viewport.focus(center: MapPoint())
             let shape = try require(store.createFrame(shape: .rectangle), "No font Frame")
-            store.updateFrame(shape) { $0.title = "Typography preview"; $0.text = "Readable center text"; $0.fillColor = .accent }
+            store.updateFrame(shape) { $0.title = "Typography preview"; $0.text = "Readable center text" }
             await settle()
             let before = try require(viewport.canvas.frameTitleBounds(for: shape), "No default title bounds")
             let inspectorCanvasWidth = viewport.bounds.width
@@ -498,14 +510,26 @@ enum AppSmokeTest {
             try setWeight("clue-map-frame-name-font", weight: .bold)
             try setSize("clue-map-frame-text-font", value: 28)
             try setWeight("clue-map-frame-text-font", weight: .medium)
+            try require(findButton(in: root, identifier: "clue-map-frame-name-font-color-blue"), "No font color palette")
+                .performClick(nil)
+            try require(findButton(in: root, identifier: "clue-map-frame-text-font-color-red"), "No text color palette")
+                .performClick(nil)
             await settle()
             let styled = try require(store.currentFrame, "No styled Frame")
+            let blueTextColor = try require(TextStyleResolver.connectionColor(ColorPreset.common.first { $0.id == "blue" }?.color ?? .blue),
+                                            "No blue font color")
+            let redTextColor = try require(TextStyleResolver.connectionColor(ColorPreset.common.first { $0.id == "red" }?.color ?? .red),
+                                           "No red font color")
             let after = try require(viewport.canvas.frameTitleBounds(for: shape), "No styled title bounds")
             checks["typography_frame_controls_update_family_size_weight_live"] = styled.titleTextStyle?.size == 36 && styled.titleTextStyle?.weight == .bold && styled.titleTextStyle?.family == family
                 && styled.textStyle?.size == 28 && styled.textStyle?.weight == .medium && after.height > before.height && after.width > before.width
+            checks["typography_frame_font_colors_update_live"] = styled.titleTextStyle?.color == blueTextColor
+                && styled.textStyle?.color == redTextColor
             checks["typography_fonts_keep_frame_geometry_and_ports"] = styled.width == ClueFrame.defaultWidth && styled.height == ClueFrame.defaultHeight
                 && viewport.canvas.portPoint(for: shape, port: .right)?.x == styled.position.x + styled.width
             try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-fonts.png"), window: window)
+            store.updateFrame(shape) { $0.fillColor = .accent }
+            await settle()
             let fillPreset = try require(findButton(in: root, identifier: "clue-map-frame-fill-color-blue"), "No common fill color")
             fillPreset.performClick(nil); await settle()
             checks["typography_frame_common_colors_update_live"] = ColorPreset.common.first { $0.id == "blue" }?.matches(store.currentFrame?.fillColor?.nativeColor ?? .clear) == true
@@ -551,11 +575,11 @@ enum AppSmokeTest {
             checks["typography_card_header_and_full_content_grow_naturally"] = ClueCardGeometry.headerHeight(card) > MapTheme.cardHeaderHeight
                 && (viewport.canvas.cardBounds[cardID]?.height ?? 0) > 200
             store.editCard(cardID); await settle()
-            checks["typography_card_and_frame_inspectors_share_width"] = viewport.bounds.width == inspectorCanvasWidth
-            checks["typography_card_has_no_floating_editor"] = !NSApp.windows.contains {
-                $0.isVisible && $0 !== window && $0.accessibilityLabel() == "Card editor"
-            }
-            let panel = try require(cardEditorWindow(in: window), "No styled Card editor")
+            let panel = try require(NSApp.windows.first {
+                $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window"
+            }, "No styled Card editor window")
+            checks["typography_card_opens_in_sized_popup"] = panel.frame.width >= 720 && panel.frame.height >= 500
+                && viewport.bounds.width != inspectorCanvasWidth
             let form = try require(panel.contentView, "No styled Card form")
             checks["typography_title_font_starts_collapsed"] = !nativeViews(NSTextField.self, in: form).contains {
                 $0.identifier?.rawValue == "clue-map-header-font-" + cardID.uuidString + "-size"
@@ -574,12 +598,28 @@ enum AppSmokeTest {
             checks["typography_card_size_autosaves_before_close"] = store.editor?.id == cardID
                 && store.currentBoard?.cards.first { $0.id == cardID }?.headerTextStyle?.size == 32
             checks["typography_card_size_changes_rendered_canvas_live"] = try previewPixels(viewport.canvas, fraction: 1) != beforeFontPixels
+            let blockID = try require(store.currentBoard?.cards.first { $0.id == cardID }?.content.first?.id, "No editable text block")
+            let blockTextView = try require(nativeViews(NSTextView.self, in: form).first {
+                $0.identifier?.rawValue == "clue-map-editor-text-" + blockID.uuidString
+            }, "No native Card text editor")
+            try require(findButton(in: form, identifier: "clue-map-block-font-disclosure-" + blockID.uuidString),
+                "No block font disclosure").performClick(nil)
+            panel.makeKeyAndOrderFront(nil)
+            panel.makeFirstResponder(blockTextView)
+            blockTextView.setSelectedRange(NSRange(location: 0, length: 5))
+            await settle()
+            try require(findButton(in: form, identifier: "clue-map-block-selection-color-" + blockID.uuidString + "-blue"),
+                "No selected text color palette").performClick(nil)
+            await settle()
+            checks["typography_selected_text_color_updates_utf16_range"] = store.currentBoard?.cards.first { $0.id == cardID }?.content.first?.textColorRanges
+                == [TextColorRange(location: 0, length: 5, color: blueTextColor)]
             checks["typography_card_has_no_done_cancel_or_separate_preview"] = findButton(in: form, identifier: "clue-map-editor-done") == nil
                 && findButton(in: form, identifier: "clue-map-editor-cancel") == nil
             try screenshot(to: reportURL.appendingPathComponent("clue-map-card-font-editor.png"), window: panel)
-            findButton(in: form, identifier: "clue-map-card-inspector-close")?.performClick(nil); await settle()
+            store.closeCardPopup(); await settle()
             checks["typography_card_editor_saves_formatting_without_losing_blocks"] = store.currentBoard?.cards.first { $0.id == cardID }?.headerTextStyle?.size == 32
-                && store.currentBoard?.cards.first { $0.id == cardID }?.content == [block]
+                && store.currentBoard?.cards.first { $0.id == cardID }?.content.first?.text == block.text
+                && store.currentBoard?.cards.first { $0.id == cardID }?.content.first?.textColorRanges.count == 1
             store.setMode(.notes); store.selectNote(NoteID(boardID: try require(store.currentBoard?.id, "No owning Board"), cardID: cardID)); await settle()
             try screenshot(to: reportURL.appendingPathComponent("clue-map-notes-font-preview.png"), window: window)
             checks["typography_notes_share_card_formatting"] = store.selectedNoteCard?.headerTextStyle?.size == 32 && store.selectedNoteCard?.content.first?.textStyle?.size == 22
@@ -588,6 +628,7 @@ enum AppSmokeTest {
             checks["typography_saved_styles_survive_reopening"] = reopened.schemaVersion == WorkspaceDocument.currentSchemaVersion
                 && reopened.boards.flatMap(\.frames).first { $0.id == shape }?.titleTextStyle?.size == 36
                 && reopened.boards.flatMap(\.cards).first { $0.id == cardID }?.referencesTextStyle?.size == 18
+                && reopened.boards.flatMap(\.cards).first { $0.id == cardID }?.content.first?.textColorRanges.count == 1
         } catch { messages.append(error.localizedDescription) }
         let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
         let data = try? JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages], options: [.prettyPrinted, .sortedKeys])
@@ -744,6 +785,316 @@ enum AppSmokeTest {
             FileHandle.standardError.write(Data("Exchange checks failed: \(error.localizedDescription)\n".utf8))
             Darwin.exit(1)
         }
+    }
+
+    private static func runDetailsLayerChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            store.createBoard(name: "Independent Details layer")
+            let id = try require(store.createCard(header: "Back Card - layer unchanged"), "No parent")
+            var parent = try require(store.currentBoard?.cards.first, "No parent data")
+            parent.position = MapPoint(x: -160, y: -210)
+            parent.details = [ContentBlock(kind: .text, text: String(repeating: "Details remain above Cards and Shapes. ", count: 15))]
+            parent.isDetailsExpanded = true
+            store.saveCard(parent)
+            store.toggleDetails(id)
+            store.moveCard(id, to: parent.position, final: true)
+            let peerID = try require(store.createCard(header: "Foreground Card"), "No foreground Card")
+            store.moveCard(peerID, to: MapPoint(x: -150, y: -70), final: true)
+            store.resizeCard(peerID, width: 260, height: 100, final: true)
+            let frameID = try require(store.createFrame(), "No covering Shape")
+            store.updateFrame(frameID) {
+                $0.position = MapPoint(x: -195, y: -235); $0.width = 390; $0.height = 480
+                $0.fillColor = ConnectionColor(red: 0.95, green: 0.45, blue: 0.15)
+                $0.fillOpacity = 1; $0.title = ""
+            }
+            store.clearSelection(); await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            window.setContentSize(NSSize(width: 1440, height: 940))
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            let root = try require(window.contentView, "No main view")
+            let viewport = try require(findCanvas(in: root), "No Canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint())
+            await settle()
+            let canvas = viewport.canvas
+            let details = try require(canvas.detailsBounds[id], "No Details")
+            let shell = try require(canvas.cardBounds[id], "No parent shell")
+            let layerOrder = store.currentBoard?.layerOrder
+            let ordered = store.currentBoard?.orderedElementIDs
+            let detailsHost = try require(canvas.subviews.first {
+                $0.accessibilityIdentifier() == "clue-card-details-" + id.uuidString
+            }, "No Details host")
+            let point = CGPoint(x: details.midX, y: details.minY + 45)
+            let hit = try require(canvas.hitTest(viewport.worldToView(point)), "No Details hit")
+            checks["details_hit_is_above_foreground_shape"] = hit === detailsHost || hit.isDescendant(of: detailsHost)
+            let shellHit = canvas.hitTest(viewport.worldToView(CGPoint(x: shell.midX, y: shell.minY + 20)))
+            checks["owner_shell_stays_below_foreground_shape"] = shellHit === canvas
+            checks["owner_remains_backmost"] = ordered?.first == id
+            try screenshot(to: reportURL.appendingPathComponent("expanded-details-over-shape.png"), window: window)
+            let peerShell = try require(canvas.cardBounds[peerID], "No foreground Card shell")
+            let corner = CGPoint(x: peerShell.maxX, y: peerShell.maxY)
+            checks["details_cover_foreground_card_resize"] = details.contains(corner)
+            let peerBefore = store.currentBoard?.cards.first { $0.id == peerID }
+            canvas.mouseDown(with: try mouse(.leftMouseDown, at: corner, viewport: viewport, window: window))
+            canvas.mouseUp(with: try mouse(.leftMouseUp, at: corner, viewport: viewport, window: window))
+            await settle()
+            checks["covered_resize_selects_details_owner"] = store.selectedCardID == id
+                && store.currentBoard?.cards.first { $0.id == peerID } == peerBefore
+            store.toggleDetails(id); await settle()
+            checks["collapse_reveals_original_layers"] = canvas.detailsBounds[id] == nil
+                && canvas.hitTest(viewport.worldToView(point)) === canvas
+                && store.currentBoard?.layerOrder == layerOrder
+            try screenshot(to: reportURL.appendingPathComponent("collapsed-original-layers.png"), window: window)
+            store.toggleDetails(id); await settle()
+            store.selectFrame(frameID); store.changeLayer(.sendToBack); store.clearSelection()
+            await settle()
+            let newHit = try require(canvas.hitTest(viewport.worldToView(point)), "No reopened Details hit")
+            let reopenedHost = try require(canvas.subviews.first {
+                $0.accessibilityIdentifier() == "clue-card-details-" + id.uuidString
+            }, "No reopened Details host")
+            checks["details_stay_above_cards_after_shape_layer_change"] = newHit === reopenedHost || newHit.isDescendant(of: reopenedHost)
+            checks["parent_shell_geometry_is_unchanged"] = canvas.cardBounds[id] == shell
+            try screenshot(to: reportURL.appendingPathComponent("expanded-details-over-card.png"), window: window)
+            await store.flush()
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        do {
+            try JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages],
+                options: [.prettyPrinted, .sortedKeys]).write(to: reportURL.appendingPathComponent("smoke-test.json"))
+        } catch {
+            FileHandle.standardError.write(Data("Could not save Details layer report: \(error.localizedDescription)\n".utf8))
+            Darwin.exit(1)
+        }
+        Darwin.exit(success ? 0 : 1)
+    }
+
+    private static func runWorkspaceInterfaceChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            store.createBoard(name: "Workspace interface")
+            let id = try require(store.createCard(header: "Persistent draft"), "No Card")
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            window.setContentSize(NSSize(width: 1440, height: 940))
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            let root = try require(window.contentView, "No main view")
+            await settle()
+            func searchField(_ placeholder: String) throws -> NSTextField {
+                try require(nativeViews(NSTextField.self, in: root).first { $0.placeholderString == placeholder }, "No " + placeholder)
+            }
+            let global = try searchField("Search all Boards")
+            let local = try searchField("Search Board")
+            let importButton = try require(findButton(in: root, identifier: "clue-map-import-board"), "No Import button")
+            let canvasMode = try require(findButton(in: root, identifier: "clue-map-mode-whiteboard"), "No Canvas mode")
+            let globalRect = global.convert(global.bounds, to: root)
+            let localRect = local.convert(local.bounds, to: root)
+            let modeRect = canvasMode.convert(canvasMode.bounds, to: root)
+            let importRect = importButton.convert(importButton.bounds, to: root)
+            checks["global_search_above_modes"] = root.isFlipped ? globalRect.maxY < modeRect.minY : globalRect.minY > modeRect.maxY
+            checks["board_search_compact_before_import"] = localRect.maxX < importRect.minX && localRect.width <= 150
+            try screenshot(to: reportURL.appendingPathComponent("search-positions.png"), window: window)
+            store.setMode(.notes); await settle()
+            checks["global_search_available_in_notes"] = nativeViews(NSTextField.self, in: root).contains { $0 === global }
+            store.setMode(.whiteboard)
+            checks["settings_action_available"] = pressAccessibleButton(in: root, label: "Settings")
+            await settle()
+            checks["settings_is_main_window_page"] = store.isSettingsVisible
+                && !NSApp.windows.contains { $0.isVisible && $0 !== window && $0.title == "Settings" }
+            try screenshot(to: reportURL.appendingPathComponent("settings-page-initial.png"), window: window)
+            let width = try require(nativeViews(NSTextField.self, in: root).first {
+                $0.accessibilityIdentifier() == "clue-map-dev-editor-width"
+                    || ($0.isEditable && $0.stringValue.filter(\.isNumber) == "1000")
+            }, "No Dev width field")
+            width.scrollToVisible(width.bounds)
+            window.makeFirstResponder(width)
+            let input = try require(width.currentEditor() as? NSTextView, "No Dev width editor")
+            input.insertText("1080", replacementRange: NSRange(location: 0, length: input.string.utf16.count))
+            window.makeFirstResponder(nil); await settle()
+            checks["native_dev_dimension_edit_updates_settings"] = store.cardEditorWindowSettings.width.value == 1080
+            try screenshot(to: reportURL.appendingPathComponent("settings-page-en.png"), window: window)
+            store.language = .chinese; await settle()
+            try screenshot(to: reportURL.appendingPathComponent("settings-page-zh.png"), window: window)
+            checks["dev_settings_localizes"] = L10n.text("Dev Settings") == "开发设置"
+            store.language = .english
+            store.setMode(.whiteboard); await settle()
+            store.editCard(id); await settle()
+            let popup = try require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window" } as? NSPanel, "No editor")
+            checks["absolute_editor_width_applies"] = popup.contentView?.bounds.width == 1080
+            checks["editor_does_not_hide_on_deactivation"] = !popup.hidesOnDeactivate
+            let popupRoot = try require(popup.contentView, "No editor content")
+            let title = try require(nativeViews(NSTextField.self, in: popupRoot).first { $0.stringValue == "Persistent draft" }, "No title field")
+            popup.makeFirstResponder(title)
+            let titleEditor = try require(title.currentEditor() as? NSTextView, "No title editor")
+            titleEditor.insertText("Draft survives app switch", replacementRange: NSRange(location: 0, length: titleEditor.string.utf16.count))
+            NSApp.deactivate()
+            await settle()
+            checks["app_deactivation_retains_editor_and_draft"] = popup.isVisible && store.editor?.id == id
+                && store.currentBoard?.cards.first { $0.id == id }?.header == "Draft survives app switch"
+            NSApp.activate(ignoringOtherApps: true)
+            popup.makeKeyAndOrderFront(nil)
+            await settle()
+            checks["reactivation_reuses_same_editor"] = popup.contentView === popupRoot && store.editor?.id == id
+            store.updateCardEditorWindowSettings {
+                $0.width = .init(value: 80, unit: .percent)
+                $0.height = .init(value: 75, unit: .percent)
+            }
+            await settle()
+            let expected = store.cardEditorWindowSettings.size(relativeTo: window.contentLayoutRect.size)
+            checks["percentage_editor_size_uses_main_content_area"] = popup.contentView?.bounds.size == expected
+            try screenshot(to: reportURL.appendingPathComponent("percentage-card-editor.png"), window: popup)
+            let outside = NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 500, y: 120),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)
+            NSApp.postEvent(try require(outside, "No outside click"), atStart: false)
+            await settle()
+            checks["main_window_click_saves_and_closes_editor"] = !popup.isVisible && store.editor == nil
+                && store.currentBoard?.cards.first { $0.id == id }?.header == "Draft survives app switch"
+            window.setContentSize(NSSize(width: 960, height: 700)); await settle()
+            try screenshot(to: reportURL.appendingPathComponent("compact-toolbar.png"), window: window)
+            store.inspectCard(id); await settle()
+            let shapeToolbar = try require(nativeViews(NSStackView.self, in: root).first {
+                $0.identifier?.rawValue == "clue-map-shape-toolbar"
+            }, "No shape toolbar")
+            let shapeRect = shapeToolbar.convert(shapeToolbar.bounds, to: root)
+            let searchRect = local.convert(local.bounds, to: root)
+            checks["inspector_toolbar_keeps_search_clear_of_shapes"] = !shapeRect.intersects(searchRect)
+            let viewport = try require(findCanvas(in: root), "No Canvas viewport")
+            let canvasRect = viewport.convert(viewport.bounds, to: root)
+            checks["inspector_toolbar_keeps_all_actions_accessible"] = [
+                "clue-map-import-board", "clue-map-add-media", "clue-map-new-card",
+                "clue-map-references-toggle", "clue-map-inspector-toggle"
+            ].allSatisfy { identifier in
+                guard let button = findButton(in: root, identifier: identifier) else { return false }
+                let rectangle = button.convert(button.bounds, to: root)
+                return rectangle.minX >= canvasRect.minX && rectangle.maxX <= canvasRect.maxX
+            }
+            try screenshot(to: reportURL.appendingPathComponent("compact-inspector-toolbar.png"), window: window)
+            await store.flush()
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        do {
+            try JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages],
+                options: [.prettyPrinted, .sortedKeys]).write(to: reportURL.appendingPathComponent("smoke-test.json"))
+        } catch {
+            FileHandle.standardError.write(Data("Could not save interface report: \(error.localizedDescription)\n".utf8))
+            Darwin.exit(1)
+        }
+        Darwin.exit(success ? 0 : 1)
+    }
+
+    private static func runSearchAndHeightChecks(store: AppStore, reportURL: URL) async {
+        var checks: [String: Bool] = [:]
+        var messages: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: reportURL, withIntermediateDirectories: true)
+            store.createBoard(name: "Search Alpha")
+            let firstBoard = try require(store.currentBoard?.id, "No first Board")
+            let first = try require(store.createCard(blocks: [ContentBlock(kind: .text, text: "Shared token with complete body content.")],
+                header: "Café Alpha"), "No first Card")
+            store.resizeCard(first, width: 260, height: 420, final: true)
+            store.moveCard(first, to: MapPoint(x: -130, y: -160), final: true)
+            store.createBoard(name: "Search Beta")
+            let secondBoard = try require(store.currentBoard?.id, "No second Board")
+            let second = try require(store.createCard(header: "Café Beta"), "No second Card")
+            var other = try require(store.currentBoard?.cards.first, "No second Card data")
+            other.details = [ContentBlock(kind: .text, text: "Shared token hidden in Details.")]
+            store.saveCard(other)
+            store.selectBoard(firstBoard)
+            store.clearSelection()
+            await settle()
+            let window = try require(NSApp.windows.first { $0.isVisible && $0.title == "Clue Map" }, "No main window")
+            window.setContentSize(NSSize(width: 1440, height: 940))
+            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+            let root = try require(window.contentView, "No main view")
+            let viewport = try require(findCanvas(in: root), "No Canvas")
+            viewport.setZoom(1); viewport.focus(center: MapPoint()); await settle()
+            func search(_ identifier: String, _ query: String) throws {
+                let placeholder = identifier == "clue-map-search-board" ? "Search Board" : "Search all Boards"
+                let field = try require(nativeViews(NSTextField.self, in: root).first {
+                    $0.identifier?.rawValue == identifier || $0.accessibilityIdentifier() == identifier
+                        || $0.placeholderString == placeholder
+                }, "No search field " + identifier)
+                window.makeFirstResponder(field)
+                field.stringValue = query
+                field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            }
+            try search("clue-map-search-board", "shared token")
+            await settle()
+            checks["current_board_search_only_matches_its_cards"] = CardSearch.results(workspace: store.workspace,
+                boardID: firstBoard, query: "shared token").map(\.reference) == [NoteID(boardID: firstBoard, cardID: first)]
+            try screenshot(to: reportURL.appendingPathComponent("current-board-search.png"), window: window)
+            checks["current_board_result_is_clickable"] = pressAccessibleButton(in: root, label: "Café Alpha")
+            await settle()
+            checks["current_result_focuses_card"] = store.selectedCardID == first && store.canvasFocusNote?.boardID == firstBoard
+            try search("clue-map-search-all", "CAFE")
+            await settle()
+            checks["all_board_search_includes_both_boards"] = CardSearch.results(workspace: store.workspace, query: "CAFE").count == 2
+            try screenshot(to: reportURL.appendingPathComponent("all-boards-search.png"), window: window)
+            checks["global_result_is_clickable"] = pressAccessibleButton(in: root, label: "Café Beta")
+            await settle()
+            checks["global_result_switches_board_and_focuses_card"] = store.currentBoard?.id == secondBoard
+                && store.selectedCardID == second && store.mode == .whiteboard
+            let revision = store.canvasFocusRevision
+            viewport.focus(center: MapPoint(x: -2000, y: -2000))
+            store.showCardInWhiteboard(NoteID(boardID: secondBoard, cardID: second))
+            await settle()
+            let shell = try require(viewport.canvas.cardBounds[second], "No searched shell")
+            checks["same_result_refocuses_after_panning"] = store.canvasFocusRevision > revision
+                && abs(viewport.visibleWorldCenter.x - shell.midX) < 1
+                && abs(viewport.visibleWorldCenter.y - shell.midY) < 1
+            store.showCardInWhiteboard(NoteID(boardID: firstBoard, cardID: first))
+            await settle()
+            let before = try require(viewport.canvas.cardBounds[first], "No tall Card")
+            checks["fixture_has_manual_body_height"] = before.height == 420
+            try screenshot(to: reportURL.appendingPathComponent("card-before-content-removal.png"), window: window)
+            store.editCard(first)
+            await settle()
+            let popup = try require(NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue == "clue-map-card-editor-window" }, "No Card editor")
+            let form = try require(popup.contentView, "No Card form")
+            let blockID = try require(store.currentBoard?.cards.first { $0.id == first }?.content.first?.id, "No Content block")
+            let input = try require(nativeViews(NSTextView.self, in: form).first {
+                $0.identifier?.rawValue == "clue-map-editor-text-" + blockID.uuidString
+            }, "No Content text input")
+            popup.makeFirstResponder(input)
+            input.setSelectedRange(NSRange(location: 0, length: input.string.utf16.count))
+            input.insertText("", replacementRange: input.selectedRange())
+            input.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: input))
+            await settle()
+            checks["removing_content_resets_height_live"] = store.card(for: NoteID(boardID: firstBoard, cardID: first))?.height == nil
+                && viewport.canvas.cardBounds[first]?.height == MapTheme.cardHeaderHeight
+            try screenshot(to: reportURL.appendingPathComponent("title-only-live-preview.png"), window: popup)
+            store.closeCardPopup()
+            await settle()
+            checks["closing_retains_compact_shell"] = viewport.canvas.cardBounds[first]?.height == MapTheme.cardHeaderHeight
+            try screenshot(to: reportURL.appendingPathComponent("card-after-content-removal.png"), window: window)
+            store.undo(); await settle()
+            checks["undo_restores_content_and_height"] = store.currentBoard?.cards.first { $0.id == first }?.height == 420
+                && store.currentBoard?.cards.first { $0.id == first }?.content.first?.text == "Shared token with complete body content."
+            store.redo(); await settle()
+            checks["redo_restores_compact_header"] = viewport.canvas.cardBounds[first]?.height == MapTheme.cardHeaderHeight
+            await store.flush()
+            let reopened = try require(await store.repository.load(), "No persisted workspace")
+            checks["compact_height_persists"] = reopened.boards.first { $0.id == firstBoard }?.cards.first { $0.id == first }?.height == nil
+            store.language = .chinese
+            await settle()
+            checks["search_fields_switch_language"] = nativeViews(NSTextField.self, in: root).contains {
+                $0.placeholderString == "搜索白板"
+            }
+            try screenshot(to: reportURL.appendingPathComponent("search-chinese.png"), window: window)
+        } catch { messages.append(error.localizedDescription) }
+        let success = !checks.isEmpty && checks.values.allSatisfy { $0 } && messages.isEmpty
+        do {
+            try JSONSerialization.data(withJSONObject: ["success": success, "checks": checks, "messages": messages],
+                options: [.prettyPrinted, .sortedKeys]).write(to: reportURL.appendingPathComponent("smoke-test.json"))
+        } catch {
+            FileHandle.standardError.write(Data("Could not save search/height report: \(error.localizedDescription)\n".utf8))
+            Darwin.exit(1)
+        }
+        Darwin.exit(success ? 0 : 1)
     }
 
     private static func runCardGhostChecks(store: AppStore, reportURL: URL) async {
@@ -998,13 +1349,14 @@ enum AppSmokeTest {
             window.makeKeyAndOrderFront(nil); await settle()
             checks["settings_opens"] = pressAccessibleButton(in: root, label: "Settings")
             await settle()
-            let settings = try require(NSApp.windows.first { $0.isVisible && $0 !== window && $0 !== popup }, "No Settings")
+            guard store.isSettingsVisible else { throw SmokeError("No Settings page") }
+            let settings = window
             let settingsRoot = try require(settings.contentView, "No Settings content")
             checks["settings_has_no_click_trigger_picker"] = !nativeViews(NSButton.self, in: settingsRoot).contains {
                 ["Single click", "Double click", "Right click"].contains($0.title)
             }
             try screenshot(to: reportURL.appendingPathComponent("clue-map-direct-edit-settings.png"), window: settings)
-            settings.close()
+            store.closeSettings()
             await store.flush()
             let saved = try require(try await store.repository.load(), "No persisted edits")
             checks["edits_persist"] = saved.boards.flatMap(\.frames).contains { $0.id == frameID && $0.text == "A filled frame" }
@@ -1052,7 +1404,8 @@ enum AppSmokeTest {
             try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-preset.png"), window: window)
             checks["settings_opens"] = pressAccessibleButton(in: root, label: "Settings")
             await settle()
-            let settings = try require(NSApp.windows.first { $0.isVisible && $0 !== window && $0.contentView != nil }, "No preset Settings")
+            guard store.isSettingsVisible else { throw SmokeError("No Settings page") }
+            let settings = window
             let settingsRoot = try require(settings.contentView, "No preset Settings root")
             let widthField = try require(nativeViews(NSTextField.self, in: settingsRoot).first {
                 $0.isEditable && $0.stringValue == "120"
@@ -1076,7 +1429,7 @@ enum AppSmokeTest {
             checks["settings_updates_future_defaults_only"] = store.framePreset.fillColor != first.fillColor
                 && store.currentBoard?.frames.first { $0.id == first.id } == first
             try screenshot(to: reportURL.appendingPathComponent("clue-map-frame-preset-settings.png"), window: settings)
-            settings.close()
+            store.closeSettings()
             buttons.first?.performClick(nil); await settle()
             checks["next_toolbar_creation_uses_settings"] = store.currentFrame?.fillColor == store.framePreset.fillColor
                 && store.currentFrame?.width == 180 && store.currentFrame?.cornerRadius == 9 && store.currentFrame?.id != first.id
@@ -1465,15 +1818,12 @@ enum AppSmokeTest {
             await settle()
             checks["interaction_unchecked_note_retains_canvas_card"] = NotesProjection.entries(workspace: store.workspace, boardID: notesBoard).isEmpty
                 && store.currentBoard?.cards.contains { $0.id == noteID && !$0.isNote } == true
-            checks["interaction_settings_link_opens_native_window"] = pressAccessibleButton(in: root, label: "Settings")
+            checks["interaction_settings_link_opens_page"] = pressAccessibleButton(in: root, label: "Settings")
             await settle()
-            let settings = try require(NSApp.windows.first { $0.isVisible && $0 !== window && $0.contentView != nil }, "No Settings window")
-            let settingsRoot = try require(settings.contentView, "No Settings content")
-            checks["interaction_settings_changes_edit_trigger"] = pressAccessibleButton(in: settingsRoot, label: "Double click")
-            await settle()
-            checks["interaction_settings_updates_live"] = store.cardEditTrigger == .doubleClick
+            guard store.isSettingsVisible else { throw SmokeError("No Settings page") }
+            let settings = window
             try screenshot(to: reportURL.appendingPathComponent("clue-map-settings.png"), window: settings)
-            settings.close()
+            store.closeSettings()
             await store.flush()
             let reopened = try await WorkspaceRepository(directoryURL: store.repository.directoryURL).load()
             checks["interaction_models_persist_current_schema"] = reopened?.schemaVersion == WorkspaceDocument.currentSchemaVersion && reopened?.boards.contains { $0.cards.contains { $0.id == noteID && $0.content.first?.kind == .markdown && !$0.isNote } } == true
@@ -2556,10 +2906,8 @@ enum AppSmokeTest {
                 NSApp.sendAction(action, to: item.target, from: item)
             } else { NSApp.sendAction(NSSelectorFromString("showSettingsWindow:"), to: nil, from: nil) }
             await settle()
-            let settings = try require(NSApp.windows.first {
-                $0.isVisible && $0 !== window && $0.level == .normal
-                    && ($0.contentView?.bounds.width ?? 0) > 350 && ($0.contentView?.bounds.height ?? 0) > 300
-            }, "No Settings")
+            guard store.isSettingsVisible else { throw SmokeError("No Settings page") }
+            let settings = window
             let settingsRoot = try require(settings.contentView, "No Settings content")
             try screenshot(to: reportURL.appendingPathComponent("settings-en.png"), window: settings)
             func chooseLanguage(_ label: String) throws {
@@ -2585,7 +2933,7 @@ enum AppSmokeTest {
             AppLocalization.shared.refreshSystemUI()
             let english = NSApp.mainMenu?.items.map(\.title) ?? []
             checks["language_switches_back_to_english"] = store.language == .english && english.contains("File") && english.contains("Edit")
-            settings.close()
+            store.closeSettings()
             await store.flush()
             let saved = try require(try await store.repository.load(), "No saved workspace")
             checks["alignment_and_layers_persist"] = saved.boards.last?.frames.first { $0.id == filledID }?.textHorizontalAlignment == .right

@@ -29,6 +29,26 @@ enum TextStyleResolver {
         Font(nativeFont(style, size: size, weight: weight, scale: scale,
                         monospaced: monospaced, sizeMultiplier: sizeMultiplier))
     }
+
+    static func color(_ color: ConnectionColor?) -> Color? {
+        guard let color else { return nil }
+        return Color(.sRGB, red: color.red, green: color.green, blue: color.blue)
+    }
+
+    static func connectionColor(_ color: NSColor) -> ConnectionColor? {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return nil }
+        return ConnectionColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent)
+    }
+
+    static func attributedText(_ text: String, ranges: [TextColorRange], base: NSColor = .labelColor) -> AttributedString {
+        let value = NSMutableAttributedString(string: text, attributes: [.foregroundColor: base])
+        let length = value.length
+        for range in ranges where range.fits(utf16Length: length) {
+            let color = NSColor(srgbRed: range.color.red, green: range.color.green, blue: range.color.blue, alpha: 1)
+            value.addAttribute(.foregroundColor, value: color, range: NSRange(location: range.location, length: range.length))
+        }
+        return AttributedString(value)
+    }
 }
 
 extension TextFontWeight {
@@ -78,6 +98,7 @@ struct TextStyleControls: View {
                         .frame(maxWidth: .infinity).frame(height: 25)
                 }
             }
+            ColorPresetPicker(title: L10n.text("Font color"), selection: color, identifierPrefix: identifierPrefix + "-color")
         }.accessibilityIdentifier(identifierPrefix)
     }
 
@@ -98,6 +119,15 @@ struct TextStyleControls: View {
             guard value != (style?.weight ?? defaultWeight) else { return }
             var updated = style ?? TextStyle(); updated.weight = value; style = updated
         })
+    }
+    private var color: Binding<Color> {
+        Binding(get: { TextStyleResolver.color(style?.color) ?? Color(nsColor: .labelColor) },
+            set: { value in
+                guard let color = TextStyleResolver.connectionColor(NSColor(value)), color != style?.color else { return }
+                var updated = style ?? TextStyle()
+                updated.color = color
+                style = updated
+            })
     }
 }
 

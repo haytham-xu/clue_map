@@ -16,6 +16,7 @@ enum ConnectionEditField: Equatable { case width, color, opacity, route }
 @MainActor
 final class AppStore: ObservableObject {
     enum SaveStatus { case loading, saved, pending, saving, failed }
+    static let showAllCardDetailsPreferenceKey = "clueMap.showAllCardDetails"
 
     @Published private(set) var workspace = WorkspaceDocument()
     @Published private(set) var saveStatus: SaveStatus = .loading
@@ -29,8 +30,13 @@ final class AppStore: ObservableObject {
     @Published var canvasCreationKind: CanvasCreationKind {
         didSet { preferences?.set(canvasCreationKind.rawValue, forKey: CanvasCreationKind.preferenceKey) }
     }
+    @Published var showsAllCardDetails = false {
+        didSet { preferences?.set(showsAllCardDetails, forKey: Self.showAllCardDetailsPreferenceKey) }
+    }
     @Published private(set) var framePreset = FramePresetSettings()
     @Published private(set) var cardPreset = CardPresetSettings()
+    @Published private(set) var cardEditorWindowSettings = CardEditorWindowSettings()
+    @Published private(set) var isSettingsVisible = false
     @Published var maximumEditorBlockHeight = CardEditorSettings.defaultMaximumHeight {
         didSet {
             guard maximumEditorBlockHeight.isFinite, CardEditorSettings.maximumHeightRange.contains(maximumEditorBlockHeight) else {
@@ -62,6 +68,7 @@ final class AppStore: ObservableObject {
     @Published private(set) var selectedNote: NoteID?
     @Published private(set) var notesShowsAll = false
     @Published private(set) var canvasFocusNote: NoteID?
+    @Published private(set) var canvasFocusRevision = 0
 
     let assets: AssetRepository
     let repository: WorkspaceRepository
@@ -215,6 +222,7 @@ final class AppStore: ObservableObject {
         canvasCreationKind = preferences?.string(forKey: CanvasCreationKind.preferenceKey)
             .flatMap(CanvasCreationKind.init(rawValue:)) ?? .card
         cardEditTrigger = preferences?.string(forKey: CardEditTrigger.preferenceKey).flatMap(CardEditTrigger.init(rawValue:)) ?? .singleClick
+        showsAllCardDetails = preferences?.bool(forKey: Self.showAllCardDetailsPreferenceKey) ?? false
         repository = WorkspaceRepository(directoryURL: directoryURL)
         let assetRepository = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
         assets = assetRepository
@@ -223,6 +231,15 @@ final class AppStore: ObservableObject {
             assets: assetRepository, fetcher: previewFetcher))
         if let saved = preferences?.object(forKey: CardEditorSettings.maximumHeightKey) as? Double,
            saved.isFinite, CardEditorSettings.maximumHeightRange.contains(saved) { maximumEditorBlockHeight = saved }
+        if let data = preferences?.data(forKey: CardEditorWindowSettings.preferenceKey) {
+            do {
+                let saved = try JSONDecoder().decode(CardEditorWindowSettings.self, from: data)
+                if saved.isValid { cardEditorWindowSettings = saved }
+                else { errorMessage = "Saved Dev Settings contain invalid Card editor dimensions." }
+            } catch {
+                errorMessage = "Could not read Dev Settings: \(error.localizedDescription)"
+            }
+        }
         if let data = preferences?.data(forKey: CardPresetSettings.preferenceKey),
            let saved = try? JSONDecoder().decode(CardPresetSettings.self, from: data), saved.isValid {
             cardPreset = saved
@@ -230,13 +247,49 @@ final class AppStore: ObservableObject {
         if let data = preferences?.data(forKey: FramePresetSettings.preferenceKey) {
             do {
                 let saved = try JSONDecoder().decode(FramePresetSettings.self, from: data)
-                if saved.isValid { framePreset = saved }
+                if saved.isValid {
+                    if saved.width == 140 && saved.height == 60 {
+                        var updated = saved
+                        updated.height = 64
+                        let updatedData = try JSONEncoder().encode(updated)
+                        preferences?.set(updatedData, forKey: FramePresetSettings.preferenceKey)
+                        framePreset = updated
+                    } else { framePreset = saved }
+                }
                 else { errorMessage = "Saved Frame defaults are invalid. Standard defaults are being used." }
             } catch {
                 errorMessage = "Could not read Frame defaults: \(error.localizedDescription)"
             }
         }
     }
+
+    func updateCardEditorWindowSettings(_ update: (inout CardEditorWindowSettings) -> Void) {
+        var updated = cardEditorWindowSettings
+        update(&updated)
+        guard updated.isValid else {
+            errorMessage = "Editor dimensions must be finite positive values: at most 10,000 points or 100%."
+            return
+        }
+        do {
+            let data = try JSONEncoder().encode(updated)
+            preferences?.set(data, forKey: CardEditorWindowSettings.preferenceKey)
+            cardEditorWindowSettings = updated
+        } catch { errorMessage = "Could not save Dev Settings: \(error.localizedDescription)" }
+    }
+
+    func showSettings() {
+        guard !isClosing else { return }
+        finishElementResize()
+        CanvasInlineTextEditor.commitAll()
+        commitPendingBoardRename()
+        checkpointNoteNavigation()
+        closeFloatingEditor()
+        finishReferencesEditing()
+        endFrameEdit(); endConnectionEdit()
+        isSettingsVisible = true
+    }
+
+    func closeSettings() { isSettingsVisible = false }
 
     func updateFramePreset(_ update: (inout FramePresetSettings) -> Void) {
         var updated = framePreset
@@ -342,6 +395,7 @@ final class AppStore: ObservableObject {
 
     func createBoard(name: String? = nil) {
         guard !loadFailed, !isClosing else { return }
+        isSettingsVisible = false
         finishElementResize()
         CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
@@ -361,6 +415,7 @@ final class AppStore: ObservableObject {
 
     func selectBoard(_ id: UUID) {
         guard !isClosing, !loadFailed, workspace.boards.contains(where: { $0.id == id }) else { return }
+        isSettingsVisible = false
         finishElementResize()
         CanvasInlineTextEditor.commitAll()
         commitPendingBoardRename()
@@ -411,6 +466,7 @@ final class AppStore: ObservableObject {
     }
 
     func createAndEditCard(at point: MapPoint? = nil) {
+        isSettingsVisible = false
         CanvasInlineTextEditor.commitAll()
         if mode == .notes { _ = createNote(); return }
         if let id = createCard(at: point) { editCard(id) }
@@ -832,6 +888,7 @@ final class AppStore: ObservableObject {
 
     func setMode(_ mode: WorkspaceMode) {
         guard isReady, !loadFailed, !isClosing else { return }
+        isSettingsVisible = false
         canvasFocusNote = nil
         guard workspace.mode != mode else { return }
         finishElementResize()
@@ -852,6 +909,7 @@ final class AppStore: ObservableObject {
 
     func showAllNotes() {
         guard isReady, !loadFailed, !isClosing else { return }
+        isSettingsVisible = false
         checkpointNoteNavigation()
         notesShowsAll = true
         repairNoteSelection()
@@ -932,22 +990,30 @@ final class AppStore: ObservableObject {
     }
 
     func showNoteInWhiteboard(_ original: NoteID) {
+        showCardInWhiteboard(original)
+    }
+
+    func showCardInWhiteboard(_ original: NoteID) {
         guard !isClosing, card(for: resolveNoteReference(original)) != nil else { return }
+        isSettingsVisible = false
         checkpointNoteNavigation()
         let reference = resolveNoteReference(original)
         guard card(for: reference) != nil else { return }
         finishNavigationSession(reference)
         closeFloatingEditor()
+        finishReferencesEditing()
+        endFrameEdit()
         endConnectionEdit()
         workspace.selectedBoardID = reference.boardID
         workspace.mode = .whiteboard
-        selectedNote = reference
+        selectedNote = card(for: reference)?.isNote == true ? reference : nil
         selectedCardID = reference.cardID
         selectedElementIDs = currentBoard?.expandedSelection([reference.cardID]) ?? [reference.cardID]
         selectedFrameID = nil; isFrameInspectorVisible = false; isReferencesInspectorVisible = false
         selectedConnectionID = nil
         isConnectionInspectorVisible = false
         canvasFocusNote = reference
+        canvasFocusRevision += 1
         scheduleSave()
     }
 
@@ -1808,12 +1874,46 @@ final class AppStore: ObservableObject {
         guard currentBoard?.frames.contains(where: { $0.id == id }) == true else { return }
         selectFrame(id); isFrameInspectorVisible = true
     }
-    func saveFrameText(_ id: UUID, text: String, in boardID: UUID) {
+    func saveFrameText(_ id: UUID, text: String, colorRanges: [TextColorRange]? = nil, in boardID: UUID) {
         guard !isClosing, workspace.boards.first(where: { $0.id == boardID })?.frames.contains(where: { $0.id == id && ($0.shape == .text || $0.fillColor != nil) }) == true else { return }
         endFrameEdit()
         mutateBoard(id: boardID, action: "Edit text") { board in
-            if let index = board.frames.firstIndex(where: { $0.id == id }) { board.frames[index].text = text }
+            if let index = board.frames.firstIndex(where: { $0.id == id }) {
+                board.frames[index].text = text
+                if let colorRanges {
+                    board.frames[index].textColorRanges = colorRanges.filter { $0.fits(utf16Length: text.utf16.count) }
+                } else {
+                    board.frames[index].textColorRanges.removeAll { !$0.fits(utf16Length: text.utf16.count) }
+                }
+            }
         }
+    }
+    func convertFrameToCard(_ id: UUID, in boardID: UUID? = nil) {
+        guard !isClosing, let board = workspace.boards.first(where: { $0.id == (boardID ?? currentBoard?.id) }),
+              let frame = board.frames.first(where: { $0.id == id && $0.shape == .roundedRectangle && $0.fillColor != nil }) else { return }
+        endFrameEdit()
+        finishReferencesEditing()
+        let content = ContentBlock(kind: .text, text: frame.text, textStyle: frame.textStyle,
+            textColorRanges: frame.textColorRanges.filter { $0.fits(utf16Length: frame.text.utf16.count) })
+        let card = ClueCard(header: frame.title, content: [content], position: frame.position,
+            width: frame.width, height: max(frame.height, ClueCard.heightRange.lowerBound), automaticallySizesWidth: false,
+            headerTextStyle: frame.titleTextStyle)
+        let elementOrder = board.orderedElementIDs
+        mutateBoard(id: board.id, action: "Convert frame to Card") { board in
+            board.frames.removeAll { $0.id == frame.id }
+            board.cards.append(card)
+            for index in board.connections.indices {
+                if board.connections[index].a == frame.id { board.connections[index].a = card.id }
+                if board.connections[index].b == frame.id { board.connections[index].b = card.id }
+            }
+            for index in board.groups.indices {
+                board.groups[index].memberIDs = board.groups[index].memberIDs.map { $0 == frame.id ? card.id : $0 }
+            }
+            board.layerOrder = elementOrder.map { $0 == frame.id ? card.id : $0 }
+        }
+        selectCard(card.id)
+        isCardInspectorVisible = true
+        isFrameInspectorVisible = false
     }
     func closeFrameInspector() { endFrameEdit(); isFrameInspectorVisible = false }
     func beginFrameEdit(_ id: UUID) {
@@ -1879,6 +1979,7 @@ final class AppStore: ObservableObject {
 
     func beginBoardImport() {
         guard isReady, !loadFailed, !isClosing, mode == .whiteboard, let board = currentBoard else { return }
+        isSettingsVisible = false
         CanvasInlineTextEditor.commitAll()
         closeFloatingEditor()
         finishReferencesEditing()

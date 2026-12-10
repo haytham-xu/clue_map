@@ -105,6 +105,9 @@
 "Delete shape" = "删除形状";
 "Delete text" = "删除文字";
 "Details" = "详情";
+"Show all Details" = "显示所有详情";
+"Show Details on every Card that has them" = "显示所有包含详情的卡片详情";
+"Convert to Card" = "转换为卡片";
 "Diamond" = "菱形";
 "Display name (optional)" = "显示名称（可选）";
 "Done" = "完成";
@@ -143,12 +146,15 @@
 "Filled Rounded Rectangle" = "实心圆角矩形";
 "Filled rounded rectangle" = "实心圆角矩形";
 "Filled rounded rectangle defaults" = "实心圆角矩形默认设置";
+"Filled input height" = "实心输入框高度";
+"Filled input width" = "实心输入框宽度";
 "Find" = "查找";
 "Find…" = "查找…";
 "Fit" = "适合窗口";
 "Folder" = "文件夹";
 "Folder order" = "文件夹顺序";
 "Font" = "字体";
+"Font color" = "字体颜色";
 "Font family" = "字体族";
 "Font size" = "字号";
 "Font weight" = "字重";
@@ -269,6 +275,7 @@
 "Remove block" = "移除内容块";
 "Rename" = "重命名";
 "Reset " = "重置";
+"Reset selected text color" = "重置选中文字颜色";
 "Reset %@" = "重置%@";
 "Reset Card defaults" = "重置卡片默认设置";
 "Reset Frame defaults" = "重置形状默认设置";
@@ -281,6 +288,7 @@
 "Saving…" = "正在保存…";
 "Search notes" = "搜索笔记";
 "Select All" = "全选";
+"Selected text color" = "选中文字颜色";
 "Select a note" = "选择笔记";
 "Select an element to edit its properties." = "选择元素以编辑其属性。";
 "Selected" = "已选中";
@@ -366,7 +374,21 @@
 "⌘V Paste" = "⌘V 粘贴";
 
 "Code" = "代码";
+"Search current Board" = "搜索当前白板";
+"Search all Boards" = "搜索全部白板";
+"No matching cards" = "没有匹配的卡片";
+"Clear search" = "清除搜索";
 "Insert code here" = "在此插入代码";
 "Block type" = "块类型";
 "Maximum block editor height" = "内容块编辑框最大高度";
 "Content and Details grow to this height, then scroll inside the block." = "Content 和 Details 编辑框随内容增高，达到此高度后在块内滚动。";
+"Back" = "返回";
+"Dev Settings" = "开发设置";
+"Development-only controls. Hidden in the product version." = "仅供开发使用，产品版将隐藏这些设置。";
+"Editor window width" = "编辑窗口宽度";
+"Editor window height" = "编辑窗口高度";
+"Percentages use the main window content area. Minimum size: 720 × 500 points." = "百分比相对于主窗口内容区域。最小尺寸：720 × 500 点。";
+"Points" = "绝对值（点）";
+"Percent" = "百分比";
+"Unit" = "单位";
+"Search Board" = "搜索白板";

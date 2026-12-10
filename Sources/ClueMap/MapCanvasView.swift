@@ -35,7 +35,8 @@ struct CanvasActions {
     var groupSelection: (() -> Void)? = nil
     var ungroupSelection: (() -> Void)? = nil
     var changeLayer: ((CanvasLayerAction) -> Void)? = nil
-    var updateTextFrame: ((UUID, String) -> Void)? = nil
+    var updateTextFrame: ((UUID, String, [TextColorRange]) -> Void)? = nil
+    var convertFrameToCard: ((UUID) -> Void)? = nil
     var resizeElements: (([UUID: CanvasElementGeometry], Bool) -> Void)? = nil
     var cancelElementResize: (() -> Void)? = nil
     var createLinkedFrame: ((UUID, MapPoint) -> Void)? = nil
@@ -54,12 +55,14 @@ struct MapCanvasView: NSViewRepresentable {
     var cardContent: (ClueCard, Bool) -> AnyView
     var newConnectionType: ConnectionType = .anchored
     var requestedFocusCardID: UUID? = nil
+    var requestedFocusRevision = 0
     var selectedFrameID: UUID? = nil
     var selectedElementIDs: Set<UUID> = []
     var editTrigger: CardEditTrigger = .singleClick
     var usesInspectorEditing = false
     var usesDirectEditing = false
     var cardPreset = CardPresetSettings()
+    var detailsDisplayMode: CardDetailsDisplayMode = .perCard
 
     func makeNSView(context: Context) -> ClueCanvasScrollView {
         let view = ClueCanvasScrollView()
@@ -141,6 +144,7 @@ final class ClueCanvasDocumentView: NSView {
         CGFloat(board?.frames.first(where: { $0.id == id })?.cornerRadius ?? 18)
     }
     private(set) var detailsBounds: [UUID: CGRect] = [:]
+    private var detailsOrder: [UUID] = []
     private(set) var fullCardBounds: [UUID: CGRect] = [:]
     private(set) var routedLines: [UUID: [CGPoint]] = [:]
     private var renderedPaths: [UUID: ConnectionPath] = [:]
@@ -158,6 +162,8 @@ final class ClueCanvasDocumentView: NSView {
     private var editTrigger: CardEditTrigger = .singleClick
     private var usesInspectorEditing = false
     private var usesDirectEditing = false
+    private var detailsDisplayMode: CardDetailsDisplayMode = .perCard
+    private var renderedDetailsDisplayMode: CardDetailsDisplayMode = .perCard
     private(set) var hoveredNodeID: UUID?
     private var linkedGhostOriginID: UUID?
     private var trackingArea: NSTrackingArea?
@@ -165,7 +171,8 @@ final class ClueCanvasDocumentView: NSView {
         let id: UUID
         let boardID: UUID
         let originalText: String
-        let commit: (UUID, String) -> Void
+        let originalColorRanges: [TextColorRange]
+        let commit: (UUID, String, [TextColorRange]) -> Void
     }
     private var inlineTextSession: InlineTextSession?
     private(set) var textFrameEditor: CanvasInlineTextEditor?
@@ -236,6 +243,7 @@ final class ClueCanvasDocumentView: NSView {
     private var lastConfiguredViewport: CanvasViewport?
     private var lastReportedViewport: CanvasViewport?
     private var lastConfiguredFocusCardID: UUID?
+    private var lastConfiguredFocusRevision = 0
     private var pendingFocusCardID: UUID?
     private var pendingLegacyViewport: CanvasViewport?
     private var viewportGeneration = 0
@@ -394,7 +402,10 @@ final class ClueCanvasDocumentView: NSView {
         }
         if let session = inlineTextSession {
             if changedBoard { finishEditingTextFrame(save: true) }
-            else if !configuration.board.frames.contains(where: { $0.id == session.id && ($0.shape == .text || $0.fillColor != nil) && $0.text == session.originalText }) {
+            else if !configuration.board.frames.contains(where: {
+                $0.id == session.id && ($0.shape == .text || $0.fillColor != nil)
+                    && $0.text == session.originalText && $0.textColorRanges == session.originalColorRanges
+            }) {
                 // Deleted/replaced or externally edited annotations must not
                 // be recreated or overwritten by a stale temporary field.
                 finishEditingTextFrame(save: false)
@@ -405,6 +416,7 @@ final class ClueCanvasDocumentView: NSView {
         contentFactory = configuration.cardContent
         actions = configuration.actions
         board = configuration.board
+        detailsDisplayMode = configuration.detailsDisplayMode
         ghostCreationPending = false
         if priorFrameShapes != frameBoundaryShapes || priorFrameCornerRadii != frameCornerRadii {
             cancelFreeDragRouting(); committedFreePreview = nil
@@ -449,7 +461,7 @@ final class ClueCanvasDocumentView: NSView {
             dragHandles.values.forEach { $0.removeFromSuperview() }
             hosts = [:]; detailHosts = [:]; dragHandles = [:]; cardBounds = [:]
             frameBounds = [:]
-            detailsBounds = [:]; fullCardBounds = [:]
+            detailsBounds = [:]; fullCardBounds = [:]; detailsOrder = []
             lastConfiguredViewport = nil; lastReportedViewport = nil
         }
         let viewport = configuration.board.viewport
@@ -469,8 +481,10 @@ final class ClueCanvasDocumentView: NSView {
         synchronizeFrameBounds()
         synchronizeHosts(configuration)
         repositionInlineTextEditor()
-        if changedBoard || lastConfiguredFocusCardID != configuration.requestedFocusCardID {
+        if changedBoard || lastConfiguredFocusCardID != configuration.requestedFocusCardID
+            || lastConfiguredFocusRevision != configuration.requestedFocusRevision {
             lastConfiguredFocusCardID = configuration.requestedFocusCardID
+            lastConfiguredFocusRevision = configuration.requestedFocusRevision
             pendingFocusCardID = configuration.requestedFocusCardID
         }
         performRequestedCardFocus()
@@ -506,6 +520,8 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     private func synchronizeHosts(_ configuration: MapCanvasView) {
+        let detailsDisplayChanged = renderedDetailsDisplayMode != detailsDisplayMode
+        renderedDetailsDisplayMode = detailsDisplayMode
         let currentIDs = Set(configuration.board.cards.map(\.id))
         for id in Set(hosts.keys).subtracting(currentIDs) {
             hosts.removeValue(forKey: id)?.removeFromSuperview()
@@ -526,7 +542,7 @@ final class ClueCanvasDocumentView: NSView {
             let measurementNeeded: Bool
             if let existing = hosts[card.id] {
                 host = existing
-                measurementNeeded = host.visualCard != visual || abs(host.renderScale - camera.zoom) > 0.0001
+                measurementNeeded = host.visualCard != visual || detailsDisplayChanged || abs(host.renderScale - camera.zoom) > 0.0001
                 if measurementNeeded {
                     host.visualCard = visual; host.renderScale = camera.zoom
                     // Selection decoration lives outside this hosting tree, so
@@ -542,8 +558,9 @@ final class ClueCanvasDocumentView: NSView {
                 let handle = CardDragHandleView(cardID: card.id)
                 handle.canvas = self; dragHandles[card.id] = handle; addSubview(handle)
             }
-            let fixedHeight = ClueCardGeometry.fixedShellHeight(displayCard)
-            let priorHeight = fixedHeight ?? max(ClueCardGeometry.minimumHeight(displayCard),
+            let includesDisclosure = detailsDisplayMode == .perCard
+            let fixedHeight = ClueCardGeometry.fixedShellHeight(displayCard, includesDetailsDisclosure: includesDisclosure)
+            let priorHeight = fixedHeight ?? max(ClueCardGeometry.minimumHeight(displayCard, includesDetailsDisclosure: includesDisclosure),
                 CGFloat(card.height ?? 0), cardBounds[card.id]?.height ?? 200)
             var world = CGRect(x: card.position.x, y: card.position.y, width: displayCard.width, height: priorHeight)
             host.frame = viewRect(for: world)
@@ -552,12 +569,14 @@ final class ClueCanvasDocumentView: NSView {
                 let proposed = host.fittingSize.height / camera.zoom
                 if let fixedHeight { world.size.height = fixedHeight }
                 else if proposed.isFinite && proposed > 1 {
-                    world.size.height = max(ClueCardGeometry.minimumShellHeight, CGFloat(card.height ?? 0), (proposed * 2).rounded(.up) / 2)
+                    world.size.height = max(ClueCardGeometry.minimumHeight(displayCard, includesDetailsDisclosure: includesDisclosure),
+                        CGFloat(card.height ?? 0), (proposed * 2).rounded(.up) / 2)
                 }
                 host.frame = viewRect(for: world)
             }
             cardBounds[card.id] = world
-            synchronizeDetailsHost(configuration, card: displayCard, visual: visual, shell: world)
+            synchronizeDetailsHost(configuration, card: displayCard, visual: visual, shell: world,
+                                   detailsDisplayChanged: detailsDisplayChanged)
             fullCardBounds[card.id] = detailsBounds[card.id].map { world.union($0) } ?? world
             updateDragHandle(cardID: card.id)
         }
@@ -565,8 +584,15 @@ final class ClueCanvasDocumentView: NSView {
         measuringHosts = false
     }
 
-    private func synchronizeDetailsHost(_ configuration: MapCanvasView, card: ClueCard, visual: ClueCard, shell: CGRect) {
-        guard ClueCardGeometry.showsDetailsPanel(card) else {
+    private func synchronizeDetailsHost(_ configuration: MapCanvasView, card: ClueCard, visual: ClueCard, shell: CGRect,
+                                        detailsDisplayChanged: Bool) {
+        let showDetails: Bool
+        switch detailsDisplayMode {
+        case .perCard: showDetails = ClueCardGeometry.showsDetailsPanel(card)
+        case .all: showDetails = ClueCardGeometry.hasDetails(card)
+        case .none: showDetails = false
+        }
+        guard showDetails else {
             detailHosts.removeValue(forKey: card.id)?.removeFromSuperview()
             detailsBounds.removeValue(forKey: card.id)
             return
@@ -575,7 +601,7 @@ final class ClueCanvasDocumentView: NSView {
         let measurementNeeded: Bool
         if let existing = detailHosts[card.id] {
             host = existing
-            measurementNeeded = host.visualCard != visual || abs(host.renderScale - camera.zoom) > 0.0001
+            measurementNeeded = host.visualCard != visual || detailsDisplayChanged || abs(host.renderScale - camera.zoom) > 0.0001
             if measurementNeeded {
                 host.visualCard = visual; host.renderScale = camera.zoom
                 host.rootView = hostedContent(configuration, card: card, section: .details)
@@ -693,14 +719,18 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     private func reorderElementHosts() {
+        detailsOrder.removeAll { detailHosts[$0] == nil }
+        for card in board?.cards ?? [] where detailHosts[card.id] != nil && !detailsOrder.contains(card.id) {
+            detailsOrder.append(card.id)
+        }
         var order: [NSView] = []
         for id in board?.orderedElementIDs ?? nodeIDs {
             if let frame = frameHosts[id] { order.append(frame) }
             if let host = hosts[id] { order.append(host) }
-            if let details = detailHosts[id] { order.append(details) }
             if let handle = dragHandles[id] { order.append(handle) }
         }
         order.append(portOverlay)
+        order.append(contentsOf: detailsOrder.compactMap { detailHosts[$0] })
         guard !subviews.elementsEqual(order, by: { $0 === $1 }) else { return }
         for host in order { addSubview(host, positioned: .above, relativeTo: nil) }
     }
@@ -755,16 +785,22 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     private func node(at point: CGPoint) -> UUID? {
+        if let id = detailsNode(at: point) { return id }
         for id in (board?.orderedElementIDs ?? nodeIDs).reversed() {
-            if cardBounds[id]?.contains(point) == true || detailsBounds[id]?.contains(point) == true { return id }
+            if cardBounds[id]?.contains(point) == true { return id }
             if frameContains(id, point: point) { return id }
         }
         return nil
     }
 
+    private func detailsNode(at point: CGPoint) -> UUID? {
+        detailsOrder.reversed().first { detailsBounds[$0]?.contains(point) == true }
+    }
+
     /// Includes a control on the exact outer edge while respecting every layer
     /// above its owner; rectangle max edges need not count as interior hits.
     private func resizePointIsExposed(_ point: CGPoint, owner id: UUID) -> Bool {
+        guard detailsNode(at: point) == nil else { return false }
         for candidate in (board?.orderedElementIDs ?? nodeIDs).reversed() {
             if candidate == id { return true }
             if cardBounds[candidate]?.contains(point) == true || detailsBounds[candidate]?.contains(point) == true
@@ -934,8 +970,10 @@ final class ClueCanvasDocumentView: NSView {
         if inlineTextSession?.id == id { textFrameEditor?.focusAndSelectAll(); return }
         finishEditingTextFrame(save: true)
         cancelConnection(); hoveredNodeID = nil
-        inlineTextSession = InlineTextSession(id: id, boardID: board.id, originalText: frame.text, commit: commit)
-        let editor = CanvasInlineTextEditor(text: frame.text, identifier: "clue-map-text-frame-editor-" + id.uuidString) { [weak self] save in
+        inlineTextSession = InlineTextSession(id: id, boardID: board.id, originalText: frame.text,
+            originalColorRanges: frame.textColorRanges, commit: commit)
+        let editor = CanvasInlineTextEditor(text: frame.text, colorRanges: frame.textColorRanges,
+            textStyle: frame.textStyle, identifier: "clue-map-text-frame-editor-" + id.uuidString) { [weak self] save in
             self?.finishEditingTextFrame(save: save)
         }
         textFrameEditor = editor; addSubview(editor)
@@ -947,6 +985,7 @@ final class ClueCanvasDocumentView: NSView {
     func finishEditingTextFrame(save: Bool) {
         guard let session = inlineTextSession, let editor = textFrameEditor else { return }
         let text = editor.textView.string
+        let colorRanges = editor.colorRanges
         // Clear the session before resigning focus/removing the view, since
         // native textDidEndEditing may synchronously call back again.
         inlineTextSession = nil; textFrameEditor = nil; editor.invalidate()
@@ -956,13 +995,14 @@ final class ClueCanvasDocumentView: NSView {
         inlineTextFocusMonitor = nil
         if window?.firstResponder === editor.textView { window?.makeFirstResponder(self) }
         editor.removeFromSuperview()
-        if save, text != session.originalText {
+        if save, text != session.originalText || colorRanges != session.originalColorRanges {
             if board?.id == session.boardID, let index = board?.frames.firstIndex(where: { $0.id == session.id }) {
                 board?.frames[index].text = text
+                board?.frames[index].textColorRanges = colorRanges
             }
             // The captured callback retains the original Board destination even
             // when a mode/Board switch is what finishes editing.
-            session.commit(session.id, text)
+            session.commit(session.id, text, colorRanges)
         }
         invalidateCanvas()
     }
@@ -1138,7 +1178,9 @@ final class ClueCanvasDocumentView: NSView {
             }
             (frame.title as NSString).draw(in: viewRect(for: title).insetBy(dx: 3 * camera.zoom, dy: 3 * camera.zoom),
                 withAttributes: [.font: TextStyleResolver.nativeFont(frame.titleTextStyle, size: 12, weight: .medium, scale: camera.zoom),
-                                 .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
+                                 .foregroundColor: frame.titleTextStyle?.color.map {
+                                    NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1)
+                                 } ?? NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
         }
         if !frame.text.isEmpty, inlineTextSession?.id != frame.id {
             let paragraph = NSMutableParagraphStyle()
@@ -1147,14 +1189,24 @@ final class ClueCanvasDocumentView: NSView {
             let font = TextStyleResolver.nativeFont(frame.textStyle, size: 16, scale: camera.zoom)
             let target = viewRect(for: rectangle).insetBy(dx: 16 * camera.zoom, dy: 12 * camera.zoom)
             guard target.width > 1, target.height > 1 else { return }
-            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: paragraph]
-            let measured = (frame.text as NSString).boundingRect(with: CGSize(width: max(1, target.width), height: .greatestFiniteMagnitude),
-                                                               options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attributes).height
+            let foreground = frame.textStyle?.color.map {
+                NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1)
+            } ?? NSColor.labelColor
+            let attributed = NSMutableAttributedString(string: frame.text,
+                attributes: [.font: font, .foregroundColor: foreground, .paragraphStyle: paragraph])
+            let textLength = attributed.length
+            for range in frame.textColorRanges where range.fits(utf16Length: textLength) {
+                attributed.addAttribute(.foregroundColor,
+                    value: NSColor(srgbRed: range.color.red, green: range.color.green, blue: range.color.blue, alpha: 1),
+                    range: NSRange(location: range.location, length: range.length))
+            }
+            let measured = attributed.boundingRect(with: CGSize(width: max(1, target.width), height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading]).height
             let inset = FrameTextLayout.verticalInset(frame.textVerticalAlignment,
                 availableHeight: target.height, textHeight: measured, minimum: 0)
             let textRect = CGRect(x: target.minX, y: target.minY + inset,
                 width: max(1, target.width), height: min(measured + 2, target.height))
-            (frame.text as NSString).draw(in: textRect, withAttributes: attributes)
+            attributed.draw(in: textRect)
         }
     }
 
@@ -1440,7 +1492,8 @@ final class ClueCanvasDocumentView: NSView {
 
     private func selectionResizeHandle(at point: CGPoint) -> Bool {
         guard let handle = selectionResizeHandle,
-              hypot(handle.x - point.x, handle.y - point.y) <= 8 / camera.zoom else { return false }
+              hypot(handle.x - point.x, handle.y - point.y) <= 8 / camera.zoom,
+              detailsNode(at: point) == nil, detailsNode(at: handle) == nil else { return false }
         if let covering = node(at: point), !selectedElementIDs.contains(covering) { return false }
         if let covering = node(at: handle), !selectedElementIDs.contains(covering) { return false }
         return true
@@ -1650,7 +1703,7 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     private func routeHandle(at point: CGPoint) -> (index: Int, point: CGPoint)? {
-        guard let selectedConnectionID else { return nil }
+        guard let selectedConnectionID, detailsNode(at: point) == nil else { return nil }
         return connectionHandles(for: selectedConnectionID).first { hypot($0.point.x - point.x, $0.point.y - point.y) <= 9 / camera.zoom }
     }
 
@@ -1924,6 +1977,7 @@ final class ClueCanvasDocumentView: NSView {
     }
 
     private func port(at point: CGPoint, targetOnly: Bool = false) -> (UUID, ConnectionPort)? {
+        guard detailsNode(at: point) == nil else { return nil }
         let orderedTargets = Array((board?.orderedElementIDs ?? nodeIDs).reversed())
         let candidates = targetOnly ? orderedTargets.filter { $0 != sourceCardID }
             : orderedTargets.filter { selectedElementIDs.contains($0) || hoveredNodeID == $0 }
@@ -2133,7 +2187,8 @@ final class ClueCanvasDocumentView: NSView {
             let size = alignedResize(origin: cardBounds[drag.id]?.origin ?? .zero,
                 size: CGSize(width: max(CanvasMetrics.minimumDraggedExtent, width), height: max(minimumHeight, height)),
                 excluding: [drag.id], width: drag.axis != .height, height: drag.axis != .width, event: event)
-            resizeHostedCard(drag.id, width: size.width, height: size.height, final: false)
+            resizeHostedCard(drag.id, width: size.width,
+                height: drag.axis == .width ? drag.originalHeight.map { CGFloat($0) } : size.height, final: false)
             return
         }
         if let drag = routeDrag {
@@ -2228,7 +2283,10 @@ final class ClueCanvasDocumentView: NSView {
             frameDrag = nil; NSCursor.arrow.set(); invalidateCanvas(); return
         }
         if let drag = resizeDrag {
-            if drag.didMove, let shell = cardBounds[drag.id] { actions?.resizeCard(drag.id, Double(shell.width), Double(shell.height), true) }
+            if drag.didMove, let shell = cardBounds[drag.id] {
+                actions?.resizeCard(drag.id, Double(shell.width),
+                    drag.axis == .width ? drag.originalHeight : Double(shell.height), true)
+            }
             resizeDrag = nil; invalidateCanvas(); return
         }
         if let drag = routeDrag {
@@ -2451,8 +2509,12 @@ final class ClueCanvasDocumentView: NSView {
         if !selectedElementIDs.contains(frameID) { selectFrame(frameID) }
         selectedFrameID = frameID; selectedCardID = nil
         let menu = NSMenu()
-        let isText = board?.frames.first(where: { $0.id == frameID })?.shape == .text
+        let frame = board?.frames.first(where: { $0.id == frameID })
+        let isText = frame?.shape == .text
         addMenuItem(usesDirectEditing ? "Open properties" : isText ? "Edit text…" : "Edit frame…", action: #selector(contextEditFrame), to: menu)
+        if frame?.shape == .roundedRectangle, frame?.fillColor != nil, actions?.convertFrameToCard != nil {
+            addMenuItem("Convert to Card", action: #selector(contextConvertFrameToCard), to: menu)
+        }
         appendSelectionCommands(to: menu)
         menu.addItem(.separator()); addMenuItem(selectedElementIDs.count > 1 ? "Delete selection" : isText ? "Delete text" : "Delete frame", action: #selector(contextDelete), to: menu)
         return menu
@@ -2487,6 +2549,10 @@ final class ClueCanvasDocumentView: NSView {
         guard let selectedFrameID else { return }
         if !usesInspectorEditing, board?.frames.first(where: { $0.id == selectedFrameID })?.shape == .text { beginEditingTextFrame(selectedFrameID) }
         else { actions?.editFrame(selectedFrameID) }
+    }
+    @objc private func contextConvertFrameToCard() {
+        guard let selectedFrameID else { return }
+        actions?.convertFrameToCard?(selectedFrameID)
     }
     @objc private func contextPaste() { actions?.paste(MapPoint(x: contextPoint.x, y: contextPoint.y)) }
     @objc private func contextDelete() { actions?.deleteSelection() }

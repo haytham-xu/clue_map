@@ -164,6 +164,13 @@ final class CardDraftSession: ObservableObject {
 
     /// Keep geometry intent separate from the Card's saved layout. A later
     /// checkpoint applies only fields explicitly edited in the metadata rail.
+    func collapseRemovedContent(from previous: ClueCard) {
+        guard !geometryEdits.contains(.height), ClueCardGeometry.hasHeader(draft),
+              !ClueCardGeometry.visibleBlocks(previous.content).isEmpty,
+              ClueCardGeometry.visibleBlocks(draft.content).isEmpty else { return }
+        updateGeometry(.height, value: nil)
+    }
+
     @discardableResult
     func updateGeometry(_ field: CardGeometryField, value: Double?) -> Bool {
         guard disposition == .editing else { return false }

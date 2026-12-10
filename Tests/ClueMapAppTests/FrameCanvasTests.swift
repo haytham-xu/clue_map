@@ -5,6 +5,107 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct FrameCanvasTests {
+    @Test func globalDetailsModeShowsPanelsWithoutChangingCardDisclosureState() async throws {
+        _ = NSApplication.shared
+        let card = ClueCard(header: "Collapsed Card", details: [ContentBlock(kind: .text, text: "Always visible on demand")],
+            position: MapPoint(x: -120, y: -70), width: 240, height: 100)
+        let board = ClueBoard(name: "Global Details", cards: [card])
+        let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        let window = makeWindow(surface); defer { window.close() }
+        func apply(_ mode: CardDetailsDisplayMode) {
+            surface.apply(configuration(board, detailsMode: mode))
+        }
+        apply(.none); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[card.id] == nil)
+        let shell = try #require(surface.canvas.cardBounds[card.id])
+        apply(.all); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[card.id] != nil)
+        #expect(surface.canvas.cardBounds[card.id] == shell)
+        #expect(board.cards[0].isDetailsExpanded == false)
+        apply(.none); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[card.id] == nil && board.cards[0].isDetailsExpanded == false)
+    }
+
+    @Test func expandedDetailsFloatAboveCardsAndShapesWithoutRaisingTheirShell() async throws {
+        _ = NSApplication.shared
+        let parent = ClueCard(header: "Back Card", details: [
+            ContentBlock(kind: .link, text: "Visible link", url: "https://example.test/details"),
+            ContentBlock(kind: .text, text: String(repeating: "Readable supporting material. ", count: 18))
+        ], position: MapPoint(x: -140, y: -200), isDetailsExpanded: true, width: 280, height: 120)
+        let peer = ClueCard(header: "Front Card", position: MapPoint(x: -140, y: -45), width: 240, height: 100)
+        let frame = ClueFrame(position: MapPoint(x: -180, y: -230), width: 360, height: 500,
+            fillColor: ConnectionColor(red: 1, green: 0.3, blue: 0.1))
+        var board = ClueBoard(name: "Independent Details", cards: [parent, peer], frames: [frame],
+            layerOrder: [parent.id, peer.id, frame.id])
+        let order = board.layerOrder
+        let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1100, height: 800))
+        let window = makeWindow(surface); defer { window.close() }
+        var resizes = 0
+        func apply() {
+            surface.apply(configuration(board, selectedCard: peer.id,
+                resizeCard: { _, _, _, _ in resizes += 1 }))
+        }
+        apply(); try await settle(surface)
+        let details = try #require(surface.canvas.detailsBounds[parent.id])
+        let shell = try #require(surface.canvas.cardBounds[parent.id])
+        let detailsHost = try #require(surface.canvas.subviews.first {
+            $0.accessibilityIdentifier() == "clue-card-details-" + parent.id.uuidString
+        })
+        let shellHost = try #require(surface.canvas.subviews.first {
+            $0.accessibilityIdentifier() == "clue-card-" + parent.id.uuidString
+        })
+        let frameHost = try #require(surface.canvas.subviews.first {
+            $0.accessibilityIdentifier() == "clue-frame-" + frame.id.uuidString
+        })
+        func index(_ view: NSView) throws -> Int { try #require(surface.canvas.subviews.firstIndex { $0 === view }) }
+        #expect(try index(shellHost) < index(frameHost))
+        #expect(try index(detailsHost) > index(frameHost))
+        let point = CGPoint(x: details.midX, y: details.minY + 45)
+        let hit = try #require(surface.canvas.hitTest(surface.worldToView(point)))
+        #expect(hit === detailsHost || hit.isDescendant(of: detailsHost))
+        let shellPoint = CGPoint(x: shell.midX, y: shell.minY + 25)
+        #expect(surface.canvas.hitTest(surface.worldToView(shellPoint)) === surface.canvas,
+            "The foreground filled Shape must still cover the owning Card shell")
+        let peerShell = try #require(surface.canvas.cardBounds[peer.id])
+        let corner = CGPoint(x: peerShell.maxX, y: peerShell.maxY)
+        #expect(details.contains(corner))
+        surface.canvas.mouseDown(with: try mouse(.leftMouseDown, at: corner, surface: surface, window: window))
+        surface.canvas.mouseUp(with: try mouse(.leftMouseUp, at: corner, surface: surface, window: window))
+        #expect(surface.canvas.selectedElementIDs == [parent.id] && resizes == 0)
+        board.layerOrder = [frame.id, parent.id, peer.id]
+        apply(); try await settle(surface)
+        #expect(try index(detailsHost) > index(try #require(surface.canvas.subviews.first {
+            $0.accessibilityIdentifier() == "clue-card-" + peer.id.uuidString
+        })))
+        board.cards[0].isDetailsExpanded = false
+        apply(); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[parent.id] == nil)
+        let revealed = try #require(surface.canvas.hitTest(surface.worldToView(point)))
+        #expect(revealed !== detailsHost && !revealed.isDescendant(of: detailsHost))
+        board.cards[0].isDetailsExpanded = true
+        board.layerOrder = order
+        apply(); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[parent.id] == details && surface.canvas.cardBounds[parent.id] == shell)
+        #expect(board.cards[0] == parent && board.layerOrder == order)
+        board.cards[1].details = [ContentBlock(kind: .text, text: "Another expanded panel")]
+        board.cards[1].isDetailsExpanded = true
+        apply(); try await settle(surface)
+        func panelOrder() -> [String] {
+            surface.canvas.subviews.map { $0.accessibilityIdentifier() }.filter { $0.hasPrefix("clue-card-details-") }
+        }
+        let parentIdentifier = "clue-card-details-" + parent.id.uuidString
+        let peerIdentifier = "clue-card-details-" + peer.id.uuidString
+        #expect(panelOrder() == [parentIdentifier, peerIdentifier])
+        board.layerOrder = [frame.id, peer.id, parent.id]
+        apply(); try await settle(surface)
+        #expect(panelOrder() == [parentIdentifier, peerIdentifier], "Card layer changes never reorder expanded panels")
+        board.cards[0].isDetailsExpanded = false
+        apply(); try await settle(surface)
+        board.cards[0].isDetailsExpanded = true
+        apply(); try await settle(surface)
+        #expect(panelOrder() == [peerIdentifier, parentIdentifier], "A newly expanded panel floats above existing Details")
+    }
+
     @Test func hollowFrameKeepsCardHitTargetsAndBackgroundPixels() async throws {
         _ = NSApplication.shared
         let card = ClueCard(header: "Inside the frame", content: [ContentBlock(kind: .text, text: "The card keeps its own surface.")],
@@ -253,6 +354,7 @@ import Testing
 
     private func configuration(_ board: ClueBoard, selectedCard: UUID? = nil, selectedFrame: UUID? = nil,
         selectedConnection: UUID? = nil, type: ConnectionType = .anchored,
+        detailsMode: CardDetailsDisplayMode = .perCard,
         frameSelection: @escaping (UUID?) -> Void = { _ in },
         connect: @escaping (UUID, ConnectionPort, UUID, ConnectionPort) -> Void = { _, _, _, _ in },
         free: @escaping (UUID, UUID) -> Void = { _, _ in },
@@ -267,8 +369,9 @@ import Testing
                 viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, connectFreely: free,
                 resizeCard: resizeCard, selectFrame: frameSelection, moveFrame: moveFrame, resizeFrame: resizeFrame),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
-                edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) },
-            newConnectionType: type, selectedFrameID: selectedFrame, editTrigger: .doubleClick)
+                edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in }, detailsDisplayMode: detailsMode)) },
+            newConnectionType: type, selectedFrameID: selectedFrame, editTrigger: .doubleClick,
+            detailsDisplayMode: detailsMode)
     }
 
     private func makeWindow(_ surface: NSView) -> NSWindow {

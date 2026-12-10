@@ -6,25 +6,40 @@ struct CardPopupPresenter: NSViewRepresentable {
     @ObservedObject var store: AppStore
 
     func makeCoordinator() -> Coordinator { Coordinator(store: store) }
-    func makeNSView(context: Context) -> NSView { NSView() }
+    func makeNSView(context: Context) -> NSView {
+        let view = WindowObserverView()
+        view.didAttach = { [weak coordinator = context.coordinator] window in coordinator?.update(owner: window) }
+        return view
+    }
     func updateNSView(_ view: NSView, context: Context) {
-        context.coordinator.update()
+        context.coordinator.update(owner: view.window)
     }
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.close() }
+
+    private final class WindowObserverView: NSView {
+        var didAttach: ((NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { didAttach?(window) }
+        }
+    }
 
     @MainActor final class Coordinator: NSObject, NSWindowDelegate {
         let store: AppStore
         var panel: NSPanel?
         var reference: EditorRequest?
         var monitor: Any?
+        var appliedSettings: CardEditorWindowSettings?
+        var appliedOwnerSize: CGSize?
 
         init(store: AppStore) { self.store = store }
 
-        func update() {
-            guard let request = store.editor, store.mode == .whiteboard, !store.isClosing else {
+        func update(owner: NSWindow? = nil) {
+            guard let request = store.editor, store.mode == .whiteboard, !store.isSettingsVisible, !store.isClosing else {
                 close()
                 return
             }
+            guard let owner else { return }
             if reference?.reference != request.reference {
                 close()
                 let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 730),
@@ -33,21 +48,32 @@ struct CardPopupPresenter: NSViewRepresentable {
                 panel.setAccessibilityLabel(L10n.text("Card editor"))
                 panel.identifier = NSUserInterfaceItemIdentifier("clue-map-card-editor-window")
                 panel.isReleasedWhenClosed = false
+                panel.hidesOnDeactivate = false
                 panel.minSize = NSSize(width: 720, height: 500)
                 panel.delegate = self
                 self.panel = panel
                 reference = request
-                panel.center()
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                let size = store.cardEditorWindowSettings.size(relativeTo: owner.contentLayoutRect.size)
+                panel.setContentSize(size)
+                panel.setFrameOrigin(NSPoint(x: owner.frame.midX - panel.frame.width / 2,
+                    y: owner.frame.midY - panel.frame.height / 2))
+                appliedSettings = store.cardEditorWindowSettings
+                appliedOwnerSize = owner.contentLayoutRect.size
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self, weak owner] event in
                     guard let self, let panel = self.panel, panel.attachedSheet == nil,
                           let window = event.window, window !== panel,
-                          window.sheetParent !== panel, Self.isOutsideDocumentWindow(window) else { return event }
+                          window.sheetParent !== panel, window === owner else { return event }
                     self.store.closeCardPopup()
                     self.close()
                     return event
                 }
             }
             guard let panel else { return }
+            if appliedSettings != store.cardEditorWindowSettings || appliedOwnerSize != owner.contentLayoutRect.size {
+                panel.setContentSize(store.cardEditorWindowSettings.size(relativeTo: owner.contentLayoutRect.size))
+                appliedSettings = store.cardEditorWindowSettings
+                appliedOwnerSize = owner.contentLayoutRect.size
+            }
             panel.title = L10n.text("Card editor")
             panel.setAccessibilityLabel(L10n.text("Card editor"))
             if !(panel.contentView is NSHostingView<PopupContent>) {
@@ -76,6 +102,8 @@ struct CardPopupPresenter: NSViewRepresentable {
             panel?.close()
             panel = nil
             reference = nil
+            appliedSettings = nil
+            appliedOwnerSize = nil
         }
     }
 

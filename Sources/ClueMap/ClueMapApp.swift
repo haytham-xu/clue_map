@@ -59,6 +59,9 @@ struct ClueMapApp: App {
         .defaultSize(width: 1340, height: 880)
         .windowResizability(.contentMinSize)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button(L10n.text("Settings…")) { store.showSettings() }.keyboardShortcut(",")
+            }
             CommandGroup(replacing: .newItem) {
                 Button(store.mode == .notes ? L10n.text("New Note") : L10n.text("New Card")) { store.createAndEditCard() }
                     .keyboardShortcut("n").disabled(!store.isReady)
@@ -93,7 +96,6 @@ struct ClueMapApp: App {
                         (store.selectedCardID == nil && store.selectedFrameID == nil && store.selectedConnectionID == nil))
             }
         }
-        Settings { SettingsView(store: store).tint(MapTheme.accent).environment(\.locale, store.language.locale) }
     }
 }
 

@@ -38,10 +38,10 @@ enum ClueCardGeometry {
 
     /// Header-only/manual and single-media shells do not need hosting feedback.
     /// A fractional manual height is preserved without intrinsic-size rounding.
-    @MainActor static func fixedShellHeight(_ card: ClueCard) -> CGFloat? {
+    @MainActor static func fixedShellHeight(_ card: ClueCard, includesDetailsDisclosure: Bool = true) -> CGFloat? {
         guard !hasNaturallySizedContent(card) else { return nil }
-        return card.height.map { max(minimumHeight(card), CGFloat($0)) }
-            ?? (visibleBlocks(card.content).isEmpty ? minimumHeight(card) : nil)
+        return card.height.map { max(minimumHeight(card, includesDetailsDisclosure: includesDetailsDisclosure), CGFloat($0)) }
+            ?? (visibleBlocks(card.content).isEmpty ? minimumHeight(card, includesDetailsDisclosure: includesDetailsDisclosure) : nil)
     }
 
     static func hasHeader(_ card: ClueCard) -> Bool {
@@ -79,9 +79,9 @@ enum ClueCardGeometry {
         return max(MapTheme.cardHeaderHeight, ceil(font.ascender - font.descender + font.leading + 24))
     }
 
-    @MainActor static func minimumHeight(_ card: ClueCard) -> CGFloat {
+    @MainActor static func minimumHeight(_ card: ClueCard, includesDetailsDisclosure: Bool = true) -> CGFloat {
         let header = headerHeight(card)
-        let details: CGFloat = hasDetails(card) ? 34 : 0
+        let details: CGFloat = includesDetailsDisclosure && hasDetails(card) ? 34 : 0
         let body: CGFloat = visibleBlocks(card.content).isEmpty ? 0 : 40
         return max(minimumShellHeight, header + details + body)
     }

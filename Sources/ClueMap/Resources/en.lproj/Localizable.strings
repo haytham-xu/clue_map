@@ -105,6 +105,9 @@
 "Delete shape" = "Delete shape";
 "Delete text" = "Delete text";
 "Details" = "Details";
+"Show all Details" = "Show all Details";
+"Show Details on every Card that has them" = "Show Details on every Card that has them";
+"Convert to Card" = "Convert to Card";
 "Diamond" = "Diamond";
 "Display name (optional)" = "Display name (optional)";
 "Done" = "Done";
@@ -143,12 +146,15 @@
 "Filled Rounded Rectangle" = "Filled Rounded Rectangle";
 "Filled rounded rectangle" = "Filled rounded rectangle";
 "Filled rounded rectangle defaults" = "Filled rounded rectangle defaults";
+"Filled input height" = "Filled input height";
+"Filled input width" = "Filled input width";
 "Find" = "Find";
 "Find…" = "Find…";
 "Fit" = "Fit";
 "Folder" = "Folder";
 "Folder order" = "Folder order";
 "Font" = "Font";
+"Font color" = "Font color";
 "Font family" = "Font family";
 "Font size" = "Font size";
 "Font weight" = "Font weight";
@@ -269,6 +275,7 @@
 "Remove block" = "Remove block";
 "Rename" = "Rename";
 "Reset " = "Reset ";
+"Reset selected text color" = "Reset selected text color";
 "Reset %@" = "Reset %@";
 "Reset Card defaults" = "Reset Card defaults";
 "Reset Frame defaults" = "Reset Frame defaults";
@@ -281,6 +288,7 @@
 "Saving…" = "Saving…";
 "Search notes" = "Search notes";
 "Select All" = "Select All";
+"Selected text color" = "Selected text color";
 "Select a note" = "Select a note";
 "Select an element to edit its properties." = "Select an element to edit its properties.";
 "Selected" = "Selected";
@@ -366,7 +374,21 @@
 "⌘V Paste" = "⌘V Paste";
 
 "Code" = "Code";
+"Search current Board" = "Search current Board";
+"Search all Boards" = "Search all Boards";
+"No matching cards" = "No matching cards";
+"Clear search" = "Clear search";
 "Insert code here" = "Insert code here";
 "Block type" = "Block type";
 "Maximum block editor height" = "Maximum block editor height";
 "Content and Details grow to this height, then scroll inside the block." = "Content and Details grow to this height, then scroll inside the block.";
+"Back" = "Back";
+"Dev Settings" = "Dev Settings";
+"Development-only controls. Hidden in the product version." = "Development-only controls. Hidden in the product version.";
+"Editor window width" = "Editor window width";
+"Editor window height" = "Editor window height";
+"Percentages use the main window content area. Minimum size: 720 × 500 points." = "Percentages use the main window content area. Minimum size: 720 × 500 points.";
+"Points" = "Points";
+"Percent" = "Percent";
+"Unit" = "Unit";
+"Search Board" = "Search Board";

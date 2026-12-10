@@ -4,6 +4,7 @@ import SwiftUI
 
 private struct ClueMapRenderScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
 enum ClueMapCardSection: Equatable { case whole, shell, details }
+enum CardDetailsDisplayMode: Equatable { case perCard, all, none }
 private struct ClueMapCardSectionKey: EnvironmentKey { static let defaultValue = ClueMapCardSection.whole }
 extension EnvironmentValues {
     var clueMapRenderScale: CGFloat {
@@ -26,6 +27,7 @@ struct ClueCardView: View {
     let openLink: (String) -> Void
     let openImage: (String) -> Void
     var linkPreviews: LinkPreviewStore? = nil
+    var detailsDisplayMode: CardDetailsDisplayMode = .perCard
     @Environment(\.clueMapRenderScale) private var scale
     @Environment(\.clueMapCardSection) private var section
 
@@ -33,9 +35,19 @@ struct ClueCardView: View {
     private var detailsBlocks: [ContentBlock] { ClueCardGeometry.visibleBlocks(card.details) }
     private var hasHeader: Bool { ClueCardGeometry.hasHeader(card) }
     private var hasDetails: Bool { ClueCardGeometry.hasDetails(card) }
+    private var showsDisclosure: Bool { detailsDisplayMode == .perCard && hasDetails }
+    private var showsDetailsPanel: Bool {
+        switch detailsDisplayMode {
+        case .perCard: ClueCardGeometry.showsDetailsPanel(card)
+        case .all: hasDetails
+        case .none: false
+        }
+    }
     private var cornerRadius: CGFloat { min(MapTheme.cardCorner, max(0, CGFloat(card.width) / 2)) * scale }
     private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
-    private var fixedShellHeight: CGFloat? { ClueCardGeometry.fixedShellHeight(card).map { $0 * scale } }
+    private var fixedShellHeight: CGFloat? {
+        ClueCardGeometry.fixedShellHeight(card, includesDetailsDisclosure: showsDisclosure).map { $0 * scale }
+    }
     private var contentPadding: CGFloat { (mediaOnly ? MapTheme.imageCardPadding : MapTheme.cardPadding) * scale }
     /// Extra manual height belongs to the Content area, leaving the disclosure
     /// at the shell's bottom rather than blank space after it. Full text may
@@ -43,16 +55,17 @@ struct ClueCardView: View {
     private var minimumContentHeight: CGFloat {
         guard let height = card.height else { return 0 }
         let header = ClueCardGeometry.headerHeight(card)
-        let details: CGFloat = hasDetails ? 34 : 0
+        let details: CGFloat = showsDisclosure ? 34 : 0
         let separators: CGFloat = (hasHeader && !contentBlocks.isEmpty ? 0.7 : 0)
-            + (hasDetails && (hasHeader || !contentBlocks.isEmpty) ? 0.7 : 0)
-        return max(0, max(ClueCardGeometry.minimumHeight(card), CGFloat(height)) - header - details - separators) * scale
+            + (showsDisclosure && (hasHeader || !contentBlocks.isEmpty) ? 0.7 : 0)
+        return max(0, max(ClueCardGeometry.minimumHeight(card, includesDetailsDisclosure: showsDisclosure),
+                          CGFloat(height)) - header - details - separators) * scale
     }
     private var manualContentHeight: CGFloat? {
         fixedShellHeight.map { height in
             let header = ClueCardGeometry.headerHeight(card) * scale
-            let details = hasDetails ? 34 * scale : 0
-            let separators = (hasHeader ? 0.7 : 0) + (hasDetails ? 0.7 : 0)
+            let details = showsDisclosure ? 34 * scale : 0
+            let separators = (hasHeader ? 0.7 : 0) + (showsDisclosure ? 0.7 : 0)
             return max(24 * scale, height - header - details - separators * scale)
         }
     }
@@ -64,7 +77,7 @@ struct ClueCardView: View {
         case .whole:
             VStack(spacing: ClueCardGeometry.detailsGap * scale) {
                 shell
-                if ClueCardGeometry.showsDetailsPanel(card) { detailsPanel }
+                if showsDetailsPanel { detailsPanel }
             }
         }
     }
@@ -76,6 +89,7 @@ struct ClueCardView: View {
                     Circle().fill(MapTheme.accent.opacity(0.75)).frame(width: 6 * scale, height: 6 * scale)
                     Text(verbatim: card.header)
                         .font(TextStyleResolver.swiftUIFont(card.headerTextStyle, size: 14, weight: .semibold, scale: scale)).lineLimit(1)
+                        .foregroundStyle(TextStyleResolver.color(card.headerTextStyle?.color) ?? .primary)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -85,16 +99,17 @@ struct ClueCardView: View {
                 if hasHeader { divider }
                 contentBody
                     .frame(minHeight: minimumContentHeight, alignment: .top)
-            } else if hasDetails, card.height != nil {
+            } else if showsDisclosure, card.height != nil {
                 Color.clear.frame(height: minimumContentHeight)
             }
-            if hasDetails {
+            if showsDisclosure {
                 if hasHeader || !contentBlocks.isEmpty { divider }
                 disclosureRow
             }
         }
         .frame(width: CGFloat(card.width) * scale, height: fixedShellHeight, alignment: .top)
-        .frame(minHeight: max(ClueCardGeometry.minimumHeight(card), CGFloat(card.height ?? 0)) * scale, alignment: .top)
+        .frame(minHeight: max(ClueCardGeometry.minimumHeight(card, includesDetailsDisclosure: showsDisclosure),
+                              CGFloat(card.height ?? 0)) * scale, alignment: .top)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay {
@@ -156,15 +171,19 @@ struct ClueCardView: View {
         switch block.kind {
         case .text:
             if !block.text.isEmpty {
-                Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, scale: scale)).lineSpacing(4 * scale)
-                    .foregroundStyle(.primary.opacity(0.80)).textSelection(.enabled)
+                Text(TextStyleResolver.attributedText(block.text, ranges: block.textColorRanges,
+                    base: block.textStyle?.color.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+                        ?? NSColor.labelColor.withAlphaComponent(0.80)))
+                    .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, scale: scale)).lineSpacing(4 * scale)
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
             }
         case .markdown:
             MarkdownBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
                 .foregroundStyle(.primary.opacity(0.80))
         case .code:
-            CodeBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
+            CodeBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle,
+                          colorRanges: block.textColorRanges)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)

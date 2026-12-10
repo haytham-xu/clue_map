@@ -5,6 +5,39 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct CanvasInteractionTests {
+    @Test(arguments: [nil, 120.0])
+    func widthOnlyResizeNeverCapturesNaturalContentHeight(height: Double?) async throws {
+        let card = ClueCard(header: "Title", content: [ContentBlock(kind: .text, text: String(repeating: "Complete content ", count: 100))],
+            position: MapPoint(x: -200, y: -150), width: 240, height: height, automaticallySizesWidth: false)
+        let board = ClueBoard(name: "Width only", cards: [card])
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var savedHeights: [Double?] = []
+        surface.apply(configuration(board, selected: [card.id], resize: { _, _, height, _ in savedHeights.append(height) }))
+        try await settle(surface)
+        let canvas = surface.canvas
+        let handle = try #require(canvas.resizeHandles(for: card.id).first { $0.axis == .width })
+        let end = CGPoint(x: handle.point.x + 80, y: handle.point.y)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, at: handle.point, surface: surface, window: window))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, at: end, surface: surface, window: window))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, at: end, surface: surface, window: window))
+        #expect(!savedHeights.isEmpty && savedHeights.allSatisfy { $0 == height })
+        #expect(canvas.board?.cards.first?.height == height)
+    }
+
+    @Test func repeatedFocusRequestsCenterTheSameCardAfterPanning() async throws {
+        let card = ClueCard(header: "Found", position: MapPoint(x: 500, y: -200), width: 200, height: 46)
+        let surface = surface(); let window = window(surface); defer { window.close() }
+        var config = configuration(ClueBoard(name: "Search", cards: [card]))
+        config.requestedFocusCardID = card.id
+        config.requestedFocusRevision = 1
+        surface.apply(config); try await settle(surface)
+        let center = surface.visibleWorldCenter
+        surface.focus(center: MapPoint(x: -500, y: 800))
+        config.requestedFocusRevision = 2
+        surface.apply(config); try await settle(surface)
+        #expect(surface.visibleWorldCenter == center)
+    }
+
     @Test func narrowCardGhostCannotCreateTwiceBeforeTheCanvasReceivesItsNewBoard() async throws {
         let parent = ClueCard(header: "Parent", position: MapPoint(x: 337.76767482649745, y: -36.28515625),
             width: 142.13137367083075, height: 46, automaticallySizesWidth: false)

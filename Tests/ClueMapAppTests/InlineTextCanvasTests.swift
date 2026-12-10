@@ -150,7 +150,8 @@ import Testing
         MapCanvasView(board: board, selectedCardID: nil, selectedConnectionID: nil,
             actions: CanvasActions(selectCard: { _ in }, selectConnection: { _ in }, moveCard: { _, _, _ in }, connect: { _, _, _, _ in },
                 editCard: { _ in }, toggleDetails: { _ in }, deleteSelection: {}, paste: { _ in }, dropFiles: { _, _, _ in },
-                viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, updateTextFrame: commit),
+                viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in },
+                updateTextFrame: { id, text, _ in commit(id, text) }),
             cardContent: { _, _ in AnyView(EmptyView()) }, editTrigger: trigger)
     }
     private func surface() -> ClueCanvasScrollView { _ = NSApplication.shared; return ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800)) }

@@ -12,14 +12,16 @@ struct MainView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: store.isSidebarCollapsed ? 60 : 214)
+            sidebar.frame(width: store.isSidebarCollapsed ? 60 : 214).zIndex(2)
             Divider()
             VStack(spacing: 0) {
                 if let board = store.currentBoard {
                     toolbar(board)
                     Divider()
                     if store.mode == .notes { NotesView(store: store) }
-                    else { canvas(board) }
+                    else {
+                        canvas(board)
+                    }
                     Divider()
                     statusBar(board)
                 } else {
@@ -29,7 +31,15 @@ struct MainView: View {
                     Spacer()
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if store.mode == .whiteboard, rightInspectorVisible {
+                .opacity(store.isSettingsVisible ? 0 : 1)
+                .allowsHitTesting(!store.isSettingsVisible)
+                .accessibilityHidden(store.isSettingsVisible)
+                .overlay {
+                    if store.isSettingsVisible {
+                        SettingsView(store: store).background(Color(nsColor: .windowBackgroundColor))
+                    }
+                }
+            if !store.isSettingsVisible, store.mode == .whiteboard, rightInspectorVisible {
                 Divider()
                 Group {
                     if store.isCardInspectorVisible, let id = store.selectedCardID, let board = store.currentBoard,
@@ -82,6 +92,14 @@ struct MainView: View {
                     sidebarToggle
                 }.padding(.horizontal, 14).padding(.top, 20).padding(.bottom, 28)
             }
+            Group {
+                if store.isSidebarCollapsed {
+                    Button { store.isSidebarCollapsed = false } label: { Image(systemName: "magnifyingglass").frame(width: 32, height: 30) }
+                        .buttonStyle(.plain).help(L10n.text("Search all Boards"))
+                } else {
+                    CanvasSearchView(store: store, scope: .all).padding(.horizontal, 10)
+                }
+            }.padding(.bottom, 12).zIndex(3)
             HStack(spacing: 4) {
                 modeButton(.whiteboard, title: L10n.text("Canvas"), symbol: "rectangle.3.group")
                 modeButton(.notes, title: L10n.text("Notes"), symbol: "doc.text")
@@ -154,7 +172,7 @@ struct MainView: View {
                 }.padding(.horizontal, 10)
             }
             Spacer(minLength: 16)
-            SettingsLink {
+            Button { commitBoardRename(); store.showSettings() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: "gearshape").frame(width: 20)
                     if !store.isSidebarCollapsed { Text(L10n.text("Settings")); Spacer() }
@@ -194,10 +212,10 @@ struct MainView: View {
     }
     private func modeButton(_ mode: WorkspaceMode, title: String, symbol: String) -> some View {
         SidebarModeButton(title: title, symbol: symbol, collapsed: store.isSidebarCollapsed,
-                          selected: store.mode == mode, enabled: store.isReady,
+                          selected: !store.isSettingsVisible && store.mode == mode, enabled: store.isReady,
                           identifier: "clue-map-mode-" + mode.rawValue) { store.setMode(mode) }
             .frame(maxWidth: .infinity).frame(height: store.isSidebarCollapsed ? 32 : 38)
-            .background(store.mode == mode ? MapTheme.accent.opacity(0.10) : Color.clear,
+            .background(!store.isSettingsVisible && store.mode == mode ? MapTheme.accent.opacity(0.10) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8))
     }
     private func boardIsSelected(_ id: UUID) -> Bool {
@@ -211,12 +229,20 @@ struct MainView: View {
     }
 
     private func toolbar(_ board: ClueBoard) -> some View {
+        ViewThatFits(in: .horizontal) {
+            toolbarLayout(board, stacked: false).frame(minWidth: 700).frame(height: 76)
+            toolbarLayout(board, stacked: true).frame(height: 108)
+        }.zIndex(2)
+    }
+
+    private func toolbarLayout(_ board: ClueBoard, stacked: Bool) -> some View {
         GeometryReader { proxy in
             let compact = proxy.size.width < 600
             let padding: CGFloat = compact ? 10 : 16
             let spacing: CGFloat = compact ? 8 : 12
             let centerWidth: CGFloat = store.mode == .whiteboard ? (compact ? 102 : 130) : 0
-            let sideWidth = max(0, min(320, (proxy.size.width - padding * 2 - centerWidth - spacing * 2) / 2))
+            let sideWidth = max(0, min(440, (proxy.size.width - padding * 2 - centerWidth - spacing * 2) / 2))
+            VStack(spacing: 0) {
             HStack(spacing: spacing) {
                 toolbarTitle(board).frame(width: sideWidth, alignment: .leading)
                 Group {
@@ -228,9 +254,14 @@ struct MainView: View {
                         }.frame(width: centerWidth, height: 30)
                     } else { Spacer(minLength: 0) }
                 }.frame(maxWidth: .infinity)
-                toolbarActions.frame(width: sideWidth, alignment: .trailing)
-            }.padding(.horizontal, padding).frame(height: 76)
-        }.frame(height: 76)
+                Group {
+                    if stacked { Color.clear }
+                    else { toolbarActions }
+                }.frame(width: sideWidth, alignment: .trailing)
+            }.frame(height: stacked ? 60 : 76).zIndex(2)
+                if stacked { toolbarActions.frame(height: 38).zIndex(3) }
+            }.padding(.horizontal, padding)
+        }
     }
 
     private func toolbarTitle(_ board: ClueBoard) -> some View {
@@ -251,11 +282,13 @@ struct MainView: View {
 
     private var toolbarActions: some View {
         GeometryReader { proxy in
-            let narrow = proxy.size.width < 180
-            let tight = proxy.size.width < 150
+            let narrow = proxy.size.width < 330
+            let tight = proxy.size.width < 260
             let buttonSize: CGFloat = tight ? 22 : (narrow ? 24 : 26)
             HStack(spacing: tight ? 3 : (narrow ? 5 : 10)) {
                 if store.mode == .whiteboard {
+                    CanvasSearchView(store: store, scope: .board)
+                        .frame(width: tight ? 82 : (narrow ? 100 : 148)).zIndex(2)
                     ToolbarActionButton(title: L10n.text("Import AI Board"), symbol: "square.and.arrow.down",
                         identifier: "clue-map-import-board", showsTitle: false) {
                             commitBoardRename(); store.beginBoardImport()
@@ -266,16 +299,22 @@ struct MainView: View {
                 }
                 ToolbarActionButton(title: store.mode == .notes ? "Add Note" : "Add Card", symbol: "plus",
                     identifier: store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card",
-                    showsTitle: proxy.size.width >= 230, primary: true) { commitBoardRename(); store.createAndEditCard() }
-                    .frame(width: proxy.size.width >= 230 ? 84 : buttonSize, height: buttonSize)
+                    showsTitle: proxy.size.width >= 400, primary: true) { commitBoardRename(); store.createAndEditCard() }
+                    .frame(width: proxy.size.width >= 400 ? 84 : buttonSize, height: buttonSize)
                     .help(store.mode == .notes ? L10n.text("Add Note · ⌘N") : L10n.text("Add Card · ⌘N"))
                     .accessibilityLabel(store.mode == .notes ? L10n.text("Add Note") : L10n.text("Add Card"))
                     .accessibilityIdentifier(store.mode == .notes ? "clue-map-new-note" : "clue-map-new-card")
                 if store.mode == .whiteboard {
                     ToolbarActionButton(title: L10n.text("References"), symbol: "text.book.closed",
-                        identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 300) {
+                        identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 460) {
                             commitBoardRename(); store.toggleReferencesInspector()
-                        }.frame(width: proxy.size.width >= 300 ? 88 : buttonSize, height: buttonSize)
+                        }.frame(width: proxy.size.width >= 460 ? 88 : buttonSize, height: buttonSize)
+                    Toggle(L10n.text("Show all Details"), isOn: $store.showsAllCardDetails)
+                        .labelsHidden().toggleStyle(.switch).controlSize(.mini)
+                        .accessibilityLabel(L10n.text("Show all Details"))
+                        .accessibilityIdentifier("clue-map-show-all-details")
+                        .help(L10n.text("Show Details on every Card that has them"))
+                        .frame(width: 38, height: buttonSize)
                     PanelIconButton(symbol: "sidebar.right", label: store.isInspectorPinned ? "Hide inspector" : "Pin inspector",
                                     identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
                         toggleRightInspector()
@@ -323,7 +362,8 @@ struct MainView: View {
                     createLinkedCard: { store.createLinkedCard(from: $0, at: $1) },
                     createLinkedCardSized: { store.createLinkedCard(from: $0, at: $1, size: $2) },
                     groupSelection: store.groupSelection, ungroupSelection: store.ungroupSelection, changeLayer: store.changeLayer,
-                    updateTextFrame: { store.saveFrameText($0, text: $1, in: board.id) },
+                    updateTextFrame: { store.saveFrameText($0, text: $1, colorRanges: $2, in: board.id) },
+                    convertFrameToCard: { store.convertFrameToCard($0, in: board.id) },
                     resizeElements: { store.resizeElements($0, final: $1, in: board.id) },
                     cancelElementResize: { store.cancelElementResize(in: board.id) },
                     createLinkedFrame: { store.createLinkedFrame(from: $0, at: $1, in: board.id) },
@@ -333,11 +373,14 @@ struct MainView: View {
                 cardContent: { card, selected in
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
-                        openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews))
+                        openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews,
+                        detailsDisplayMode: store.showsAllCardDetails ? .all : .none))
                 }, newConnectionType: store.newConnectionType,
                 requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil,
+                requestedFocusRevision: store.canvasFocusRevision,
                 selectedFrameID: store.selectedFrameID, selectedElementIDs: store.selectedElementIDs,
-                editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true, cardPreset: store.cardPreset)
+                editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true,
+                cardPreset: store.cardPreset, detailsDisplayMode: store.showsAllCardDetails ? .all : .none)
             if board.cards.isEmpty && board.frames.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))

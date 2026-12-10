@@ -46,10 +46,7 @@ public enum NotesProjection {
         let entries = workspace.boards.filter { boardID == nil || $0.id == boardID }.flatMap { board in
             board.cards.compactMap { card -> NoteListEntry? in
                 guard card.isNote else { return nil }
-                let searchable = searchText(for: card)
-                guard terms.allSatisfy({ term in
-                    searchable.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
-                }) else { return nil }
+                guard matches(card, terms: terms) else { return nil }
                 return NoteListEntry(reference: NoteID(boardID: board.id, cardID: card.id), boardName: board.name, card: card)
             }
         }
@@ -61,11 +58,11 @@ public enum NotesProjection {
         }.map { $0.element }
     }
 
-    public static func title(for card: ClueCard) -> String {
+    public static func title(for card: ClueCard, fallback: String = "Untitled note") -> String {
         if let header = nonempty(card.header) { return compact(header) }
         let body = visibleBlocks(card.content)
         let candidates = body.isEmpty ? visibleBlocks(card.details) : body
-        if let text = candidates.first(where: { $0.kind == .text || $0.kind == .markdown }),
+        if let text = candidates.first(where: { $0.kind == .text || $0.kind == .markdown || $0.kind == .code }),
            let line = text.text.split(whereSeparator: { $0.isNewline }).first(where: { nonempty(String($0)) != nil }) {
             return String(compact(String(line)).prefix(100))
         }
@@ -75,7 +72,7 @@ public enum NotesProjection {
         if let media = candidates.first(where: { $0.kind == .image || $0.kind == .video }) {
             return media.kind == .image ? "Image note" : "Video note"
         }
-        return "Untitled note"
+        return fallback
     }
 
     public static func excerpt(for card: ClueCard) -> String {
@@ -92,7 +89,7 @@ public enum NotesProjection {
         return String(pieces.joined(separator: " · ").prefix(240))
     }
 
-    private static func searchText(for card: ClueCard) -> String {
+    static func matches(_ card: ClueCard, terms: [String]) -> Bool {
         let text = (card.content + card.details).flatMap { block -> [String] in
             switch block.kind {
             case .text, .markdown, .code: return [block.text]
@@ -100,7 +97,10 @@ public enum NotesProjection {
             case .image, .video: return []
             }
         }
-        return ([card.header] + text).joined(separator: " ")
+        let searchable = ([card.header] + text).joined(separator: " ")
+        return terms.allSatisfy { term in
+            searchable.range(of: term, options: [.caseInsensitive, .diacriticInsensitive], locale: .current) != nil
+        }
     }
 
     private static func visibleBlocks(_ blocks: [ContentBlock]) -> [ContentBlock] {

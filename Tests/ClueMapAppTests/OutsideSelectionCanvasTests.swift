@@ -133,7 +133,7 @@ struct OutsideSelectionCanvasTests {
             actions: CanvasActions(selectCard: { _ in }, selectConnection: { _ in }, moveCard: { _, _, _ in }, connect: { _, _, _, _ in },
                 editCard: { _ in }, toggleDetails: { _ in }, deleteSelection: {}, paste: { _ in }, dropFiles: { _, _, _ in },
                 viewportChanged: { _ in }, visibleCenterChanged: { _ in }, newCard: { _ in }, selectElements: selection,
-                moveElements: { _, _ in }, updateTextFrame: { _, _ in }, resizeElements: resize, cancelElementResize: cancel),
+                moveElements: { _, _ in }, updateTextFrame: { _, _, _ in }, resizeElements: resize, cancelElementResize: cancel),
             cardContent: { card, selected in AnyView(ClueCardView(card: card, selected: selected, assets: assets,
                 edit: {}, toggleDetails: {}, openLink: { _ in }, openImage: { _ in })) },
             selectedElementIDs: selected, editTrigger: .doubleClick)

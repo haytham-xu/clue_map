@@ -32,6 +32,7 @@ struct NotesContentPreview: View {
                     VStack(alignment: .leading, spacing: 24) {
                         if ClueCardGeometry.hasHeader(card) {
                             Text(verbatim: card.header).font(TextStyleResolver.swiftUIFont(card.headerTextStyle, size: 26, weight: .semibold))
+                                .foregroundStyle(TextStyleResolver.color(card.headerTextStyle?.color) ?? .primary)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .accessibilityIdentifier("clue-map-note-preview-title-" + card.id.uuidString)
@@ -69,13 +70,17 @@ struct NotesContentPreview: View {
     @ViewBuilder private func documentBlock(_ block: ContentBlock, readingWidth: CGFloat) -> some View {
         switch block.kind {
         case .text:
-            Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15)).lineSpacing(5)
-                .foregroundStyle(.primary).textSelection(.enabled)
+            Text(TextStyleResolver.attributedText(block.text, ranges: block.textColorRanges,
+                base: block.textStyle?.color.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+                    ?? NSColor.labelColor))
+                .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15)).lineSpacing(5)
+                .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         case .markdown:
             MarkdownBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle).foregroundStyle(.primary)
         case .code:
-            CodeBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle)
+            CodeBlockView(source: block.text, fontSize: 15, textStyle: block.textStyle,
+                          colorRanges: block.textColorRanges)
         case .link:
             if block.linkDisplayMode == .preview, let linkPreviews {
                 LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
@@ -85,6 +90,7 @@ struct NotesContentPreview: View {
                         Image(systemName: "link").font(.system(size: 13)).padding(.top, 2)
                         Text(verbatim: block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.text("Link") : block.text)
                             .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 15, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(TextStyleResolver.color(block.textStyle?.color) ?? Color.accentColor)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Image(systemName: "arrow.up.right").font(.system(size: 10)).foregroundStyle(.tertiary)
                     }.foregroundStyle(Color.accentColor)

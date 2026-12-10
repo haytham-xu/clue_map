@@ -71,22 +71,25 @@ public struct TextStyle: Codable, Equatable, Sendable {
     public var family: String?
     public var size: Double?
     public var weight: TextFontWeight?
+    public var color: ConnectionColor?
 
-    public init(family: String? = nil, size: Double? = nil, weight: TextFontWeight? = nil) {
-        self.family = family; self.size = size; self.weight = weight
+    public init(family: String? = nil, size: Double? = nil, weight: TextFontWeight? = nil, color: ConnectionColor? = nil) {
+        self.family = family; self.size = size; self.weight = weight; self.color = color
     }
 
     public var isValid: Bool {
         (family.map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? true)
             && (size.map { $0.isFinite && (1...512).contains($0) } ?? true)
+            && (color?.isValid ?? true)
     }
 
-    private enum CodingKeys: String, CodingKey { case family, size, weight }
+    private enum CodingKeys: String, CodingKey { case family, size, weight, color }
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         family = try values.decodeIfPresent(String.self, forKey: .family)
         size = try values.decodeIfPresent(Double.self, forKey: .size)
         weight = try values.decodeIfPresent(TextFontWeight.self, forKey: .weight)
+        color = try values.decodeIfPresent(ConnectionColor.self, forKey: .color)
         guard isValid else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid text style"))
         }
@@ -99,6 +102,49 @@ public struct TextStyle: Codable, Equatable, Sendable {
         try values.encodeIfPresent(family, forKey: .family)
         try values.encodeIfPresent(size, forKey: .size)
         try values.encodeIfPresent(weight, forKey: .weight)
+        try values.encodeIfPresent(color, forKey: .color)
+    }
+}
+
+public struct TextColorRange: Codable, Equatable, Sendable {
+    public var location: Int
+    public var length: Int
+    public var color: ConnectionColor
+
+    public init(location: Int, length: Int, color: ConnectionColor) {
+        self.location = location; self.length = length; self.color = color
+    }
+
+    public var isValid: Bool { location >= 0 && length > 0 && color.isValid }
+    public func fits(utf16Length: Int) -> Bool {
+        isValid && location <= utf16Length && length <= utf16Length - location
+    }
+
+    public static func replacing(_ ranges: [Self], selection: NSRange, with color: ConnectionColor?,
+                                 utf16Length: Int) -> [Self] {
+        guard selection.location != NSNotFound, selection.location >= 0, selection.length > 0,
+              selection.location <= utf16Length, selection.length <= utf16Length - selection.location else { return ranges }
+        let selectionEnd = selection.location + selection.length
+        var result: [Self] = []
+        for range in ranges where range.fits(utf16Length: utf16Length) {
+            let end = range.location + range.length
+            if end <= selection.location || range.location >= selectionEnd { result.append(range); continue }
+            if range.location < selection.location {
+                result.append(Self(location: range.location, length: selection.location - range.location, color: range.color))
+            }
+            if end > selectionEnd {
+                result.append(Self(location: selectionEnd, length: end - selectionEnd, color: range.color))
+            }
+        }
+        if let color { result.append(Self(location: selection.location, length: selection.length, color: color)) }
+        result.sort { $0.location < $1.location }
+        var merged: [Self] = []
+        for range in result {
+            if let last = merged.last, last.location + last.length == range.location, last.color == range.color {
+                merged[merged.count - 1].length += range.length
+            } else { merged.append(range) }
+        }
+        return merged
     }
 }
 
@@ -110,11 +156,12 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
     public var assetID: String?
     public var linkDisplayMode: LinkDisplayMode
     public var textStyle: TextStyle?
+    public var textColorRanges: [TextColorRange]
 
     public init(
         id: UUID = UUID(), kind: ContentKind, text: String = "",
         url: String = "", assetID: String? = nil, linkDisplayMode: LinkDisplayMode = .link,
-        textStyle: TextStyle? = nil
+        textStyle: TextStyle? = nil, textColorRanges: [TextColorRange] = []
     ) {
         self.id = id
         self.kind = kind
@@ -123,9 +170,10 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         self.assetID = assetID
         self.linkDisplayMode = linkDisplayMode
         self.textStyle = textStyle
+        self.textColorRanges = textColorRanges
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode, textStyle }
+    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode, textStyle, textColorRanges }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -136,6 +184,10 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         assetID = try values.decodeIfPresent(String.self, forKey: .assetID)
         linkDisplayMode = try values.decodeIfPresent(LinkDisplayMode.self, forKey: .linkDisplayMode) ?? .link
         textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
+        textColorRanges = try values.decodeIfPresent([TextColorRange].self, forKey: .textColorRanges) ?? []
+        guard ClueCard.validColorRanges(textColorRanges, for: text) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid text color ranges"))
+        }
     }
 }
 
@@ -212,7 +264,18 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
 
     public var hasValidTextStyles: Bool {
         (headerTextStyle?.isValid ?? true) && (referencesTextStyle?.isValid ?? true)
-            && (content + details).allSatisfy { $0.textStyle?.isValid ?? true }
+            && (content + details).allSatisfy {
+                ($0.textStyle?.isValid ?? true) && Self.validColorRanges($0.textColorRanges, for: $0.text)
+            }
+    }
+
+    public static func validColorRanges(_ ranges: [TextColorRange], for text: String) -> Bool {
+        var end = 0
+        for range in ranges.sorted(by: { $0.location < $1.location }) {
+            guard range.fits(utf16Length: text.utf16.count), range.location >= end else { return false }
+            end = range.location + range.length
+        }
+        return true
     }
 }
 
@@ -388,6 +451,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     public var titlePlacement: FrameTitlePlacement
     public var titleTextStyle: TextStyle?
     public var textStyle: TextStyle?
+    public var textColorRanges: [TextColorRange]
     public var textHorizontalAlignment: FrameTextHorizontalAlignment
     public var textVerticalAlignment: FrameTextVerticalAlignment
 
@@ -398,6 +462,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
                 fillColor: ConnectionColor? = nil, fillOpacity: Double = 0.15,
                 titlePosition: FrameTitlePosition = .topLeft, titlePlacement: FrameTitlePlacement = .outside,
                 titleTextStyle: TextStyle? = nil, textStyle: TextStyle? = nil, cornerRadius: Double = 18,
+                textColorRanges: [TextColorRange] = [],
                 textHorizontalAlignment: FrameTextHorizontalAlignment = .center,
                 textVerticalAlignment: FrameTextVerticalAlignment = .center) {
         self.id = id
@@ -415,6 +480,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         self.titlePlacement = titlePlacement
         self.titleTextStyle = titleTextStyle
         self.textStyle = textStyle
+        self.textColorRanges = textColorRanges
         self.textHorizontalAlignment = textHorizontalAlignment
         self.textVerticalAlignment = textVerticalAlignment
     }
@@ -422,6 +488,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case id, title, position, width, height, appearance, shape, text, fillColor, fillOpacity, titlePosition, titlePlacement
         case titleTextStyle, textStyle
+        case textColorRanges
         case textHorizontalAlignment, textVerticalAlignment
         case cornerRadius
     }
@@ -443,6 +510,10 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
         titlePlacement = try values.decodeIfPresent(FrameTitlePlacement.self, forKey: .titlePlacement) ?? .outside
         titleTextStyle = try values.decodeIfPresent(TextStyle.self, forKey: .titleTextStyle)
         textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
+        textColorRanges = try values.decodeIfPresent([TextColorRange].self, forKey: .textColorRanges) ?? []
+        guard ClueCard.validColorRanges(textColorRanges, for: text) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid Frame text color ranges"))
+        }
         textHorizontalAlignment = try values.decodeIfPresent(FrameTextHorizontalAlignment.self, forKey: .textHorizontalAlignment) ?? .center
         textVerticalAlignment = try values.decodeIfPresent(FrameTextVerticalAlignment.self, forKey: .textVerticalAlignment) ?? .center
     }
@@ -453,6 +524,7 @@ public struct ClueFrame: Identifiable, Codable, Equatable, Sendable {
             && (fillColor?.isValid ?? true) && fillOpacity.isFinite && (0...1).contains(fillOpacity)
             && cornerRadius.isFinite && cornerRadius >= 0
             && (titleTextStyle?.isValid ?? true) && (textStyle?.isValid ?? true)
+            && ClueCard.validColorRanges(textColorRanges, for: text)
     }
 }
 
@@ -637,7 +709,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 16
+    public static let currentSchemaVersion = 18
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

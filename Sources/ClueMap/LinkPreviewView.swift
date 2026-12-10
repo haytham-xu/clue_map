@@ -85,7 +85,7 @@ struct LinkPreviewView: View {
             HStack(alignment: .top, spacing: 12 * scale) {
                 VStack(alignment: .leading, spacing: 6 * scale) {
                     Text(title).font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, weight: .semibold, scale: scale))
-                        .foregroundStyle(.primary).lineLimit(2).multilineTextAlignment(.leading)
+                        .foregroundStyle(TextStyleResolver.color(block.textStyle?.color) ?? .primary).lineLimit(2).multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("clue-map-link-preview-title-\(block.id.uuidString)")
                     if let summary = nonempty(snapshot.metadata.summary) {
@@ -148,7 +148,7 @@ struct PlainLinkBlockView: View {
                     .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 12, weight: .medium, scale: scale)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
                 Image(systemName: "arrow.up.right").font(.system(size: 9 * scale)).foregroundStyle(.tertiary)
-            }.foregroundStyle(Color.accentColor)
+            }.foregroundStyle(TextStyleResolver.color(block.textStyle?.color) ?? Color.accentColor)
         }.buttonStyle(.plain).accessibilityIdentifier("clue-map-link-\(block.id.uuidString)")
     }
 }
