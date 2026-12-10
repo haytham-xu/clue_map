@@ -21,15 +21,16 @@ struct FrameTextAlignmentControls: View {
     @ObservedObject private var localization = AppLocalization.shared
     @Binding var horizontal: FrameTextHorizontalAlignment
     @Binding var vertical: FrameTextVerticalAlignment
+    var identifierPrefix = "clue-map-text"
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L10n.text("Text position")).font(.system(size: 12, weight: .medium))
             Picker(L10n.text("Horizontal"), selection: $horizontal) {
                 ForEach(FrameTextHorizontalAlignment.allCases, id: \.self) { Text(L10n.text($0.displayName)).tag($0) }
-            }.pickerStyle(.segmented).accessibilityIdentifier("clue-map-text-horizontal-alignment")
+            }.pickerStyle(.segmented).accessibilityIdentifier(identifierPrefix + "-horizontal-alignment")
             Picker(L10n.text("Vertical"), selection: $vertical) {
                 ForEach(FrameTextVerticalAlignment.allCases, id: \.self) { Text(L10n.text($0.displayName)).tag($0) }
-            }.pickerStyle(.segmented).accessibilityIdentifier("clue-map-text-vertical-alignment")
+            }.pickerStyle(.segmented).accessibilityIdentifier(identifierPrefix + "-vertical-alignment")
         }
     }
 }

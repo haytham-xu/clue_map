@@ -105,8 +105,12 @@
 "Delete shape" = "删除形状";
 "Delete text" = "删除文字";
 "Details" = "详情";
-"Show all Details" = "显示所有详情";
-"Show Details on every Card that has them" = "显示所有包含详情的卡片详情";
+"Show Details" = "显示详情";
+"Show or hide Card Details sections" = "显示或隐藏卡片详情区";
+"Position" = "位置";
+"Set block height" = "设置块高度";
+"Block height" = "块高度";
+"pt" = "点";
 "Convert to Card" = "转换为卡片";
 "Diamond" = "菱形";
 "Display name (optional)" = "显示名称（可选）";

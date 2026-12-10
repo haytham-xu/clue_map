@@ -4,7 +4,7 @@ import SwiftUI
 
 private struct ClueMapRenderScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
 enum ClueMapCardSection: Equatable { case whole, shell, details }
-enum CardDetailsDisplayMode: Equatable { case perCard, all, none }
+enum CardDetailsDisplayMode: Equatable { case perCard, none }
 private struct ClueMapCardSectionKey: EnvironmentKey { static let defaultValue = ClueMapCardSection.whole }
 extension EnvironmentValues {
     var clueMapRenderScale: CGFloat {
@@ -35,13 +35,9 @@ struct ClueCardView: View {
     private var detailsBlocks: [ContentBlock] { ClueCardGeometry.visibleBlocks(card.details) }
     private var hasHeader: Bool { ClueCardGeometry.hasHeader(card) }
     private var hasDetails: Bool { ClueCardGeometry.hasDetails(card) }
-    private var showsDisclosure: Bool { detailsDisplayMode == .perCard && hasDetails }
+    private var showsDisclosure: Bool { detailsDisplayMode != .none && hasDetails }
     private var showsDetailsPanel: Bool {
-        switch detailsDisplayMode {
-        case .perCard: ClueCardGeometry.showsDetailsPanel(card)
-        case .all: hasDetails
-        case .none: false
-        }
+        detailsDisplayMode != .none && ClueCardGeometry.showsDetailsPanel(card)
     }
     private var cornerRadius: CGFloat { min(MapTheme.cardCorner, max(0, CGFloat(card.width) / 2)) * scale }
     private var mediaOnly: Bool { ClueCardGeometry.isMediaOnly(card) }
@@ -168,39 +164,63 @@ struct ClueCardView: View {
     }
 
     @ViewBuilder private func blockView(_ block: ContentBlock, mediaHeight: CGFloat? = nil) -> some View {
-        switch block.kind {
-        case .text:
-            if !block.text.isEmpty {
-                Text(TextStyleResolver.attributedText(block.text, ranges: block.textColorRanges,
-                    base: block.textStyle?.color.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
-                        ?? NSColor.labelColor.withAlphaComponent(0.80)))
-                    .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, scale: scale)).lineSpacing(4 * scale)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            }
-        case .markdown:
-            MarkdownBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle)
-                .foregroundStyle(.primary.opacity(0.80))
-        case .code:
-            CodeBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle,
-                          colorRanges: block.textColorRanges)
-        case .link:
-            if block.linkDisplayMode == .preview, let linkPreviews {
-                LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
-            } else { PlainLinkBlockView(block: block, openLink: openLink) }
-        case .image:
-            if let assetID = block.assetID {
-                AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight ?? MapTheme.imageHeight * scale,
-                               contentInset: mediaOnly ? 0 : 3)
-                    .allowsHitTesting(false).accessibilityLabel(L10n.text("Image"))
-            }
-        case .video:
-            if let assetID = block.assetID {
-                VideoPreview(assetID: assetID, assets: assets)
-                    .frame(height: mediaHeight ?? MapTheme.imageHeight * scale)
-                    .clipShape(RoundedRectangle(cornerRadius: 8 * scale))
+        Group {
+            switch block.kind {
+            case .text:
+                if !block.text.isEmpty {
+                    Text(TextStyleResolver.attributedText(block.text, ranges: block.textColorRanges,
+                        base: block.textStyle?.color.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
+                            ?? NSColor.labelColor.withAlphaComponent(0.80)))
+                        .font(TextStyleResolver.swiftUIFont(block.textStyle, size: 13, scale: scale)).lineSpacing(4 * scale)
+                        .multilineTextAlignment(paragraphAlignment(block.textHorizontalAlignment))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: blockAlignment(block))
+                }
+            case .markdown:
+                MarkdownBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle,
+                    horizontalAlignment: block.textHorizontalAlignment).foregroundStyle(.primary.opacity(0.80))
+            case .code:
+                CodeBlockView(source: block.text, fontSize: 13, scale: scale, textStyle: block.textStyle,
+                              colorRanges: block.textColorRanges, horizontalAlignment: block.textHorizontalAlignment)
+            case .link:
+                if block.linkDisplayMode == .preview, let linkPreviews {
+                    LinkPreviewView(block: block, assets: assets, linkPreviews: linkPreviews, openLink: openLink)
+                } else { PlainLinkBlockView(block: block, openLink: openLink) }
+            case .image:
+                if let assetID = block.assetID {
+                    AssetThumbnail(assetID: assetID, assets: assets, height: mediaHeight ?? MapTheme.imageHeight * scale,
+                                   contentInset: mediaOnly ? 0 : 3)
+                        .allowsHitTesting(false).accessibilityLabel(L10n.text("Image"))
+                }
+            case .video:
+                if let assetID = block.assetID {
+                    VideoPreview(assetID: assetID, assets: assets)
+                        .frame(height: mediaHeight ?? MapTheme.imageHeight * scale)
+                        .clipShape(RoundedRectangle(cornerRadius: 8 * scale))
+                }
             }
         }
+        .frame(maxWidth: .infinity, minHeight: CGFloat(block.height ?? 0) * scale, alignment: blockAlignment(block))
+    }
+
+    private func blockAlignment(_ block: ContentBlock) -> Alignment {
+        let horizontal: HorizontalAlignment
+        switch block.textHorizontalAlignment {
+        case .left: horizontal = .leading
+        case .center: horizontal = .center
+        case .right: horizontal = .trailing
+        }
+        let vertical: VerticalAlignment
+        switch block.textVerticalAlignment {
+        case .top: vertical = .top
+        case .center: vertical = .center
+        case .bottom: vertical = .bottom
+        }
+        return Alignment(horizontal: horizontal, vertical: vertical)
+    }
+
+    private func paragraphAlignment(_ value: FrameTextHorizontalAlignment) -> TextAlignment {
+        switch value { case .left: .leading; case .center: .center; case .right: .trailing }
     }
 }
 

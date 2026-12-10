@@ -10,10 +10,10 @@ import Testing
         defer { preferences.removePersistentDomain(forName: suite) }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let first = AppStore(directoryURL: directory, preferences: preferences)
-        #expect(!first.showsAllCardDetails)
-        first.showsAllCardDetails = true
+        #expect(first.detailsVisibilityEnabled)
+        first.detailsVisibilityEnabled = false
         let restored = AppStore(directoryURL: directory, preferences: preferences)
-        #expect(restored.showsAllCardDetails)
+        #expect(!restored.detailsVisibilityEnabled)
     }
 
     @Test func convertingFilledRoundedFramePreservesContentRelationshipsAndUndo() async throws {

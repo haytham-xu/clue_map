@@ -45,14 +45,37 @@ struct TextStyleModelTests {
         #expect(!ClueCard.validColorRanges([TextColorRange(location: 1, length: 4, color: blue)], for: emoji))
     }
 
-    @Test func legacySchemaSeventeenKeepsInheritedColorsAndCurrentSchemaIsEighteen() throws {
-        #expect(WorkspaceDocument.currentSchemaVersion == 18)
-        let legacy = WorkspaceDocument(schemaVersion: 17, boards: [ClueBoard(name: "Legacy",
+    @Test func legacySchemaEighteenKeepsCardAlignmentDefaultsAndCurrentSchemaIsNineteen() throws {
+        #expect(WorkspaceDocument.currentSchemaVersion == 19)
+        let legacy = WorkspaceDocument(schemaVersion: 18, boards: [ClueBoard(name: "Legacy",
             cards: [ClueCard(header: "Title", content: [ContentBlock(kind: .text, text: "Body")])])])
-        let encoded = try JSONEncoder().encode(legacy)
-        let decoded = try JSONDecoder().decode(WorkspaceDocument.self, from: encoded)
+        var object = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(legacy)) as? [String: Any])
+        var boards = try #require(object["boards"] as? [[String: Any]])
+        var cards = try #require(boards[0]["cards"] as? [[String: Any]])
+        var content = try #require(cards[0]["content"] as? [[String: Any]])
+        content[0].removeValue(forKey: "textHorizontalAlignment")
+        content[0].removeValue(forKey: "textVerticalAlignment")
+        content[0].removeValue(forKey: "height")
+        cards[0]["content"] = content; boards[0]["cards"] = cards; object["boards"] = boards
+        let decoded = try JSONDecoder().decode(WorkspaceDocument.self,
+            from: JSONSerialization.data(withJSONObject: object))
         #expect(decoded.boards[0].cards[0].content[0].textStyle?.color == nil)
         #expect(decoded.boards[0].cards[0].content[0].textColorRanges.isEmpty)
+        #expect(decoded.boards[0].cards[0].content[0].textHorizontalAlignment == .left)
+        #expect(decoded.boards[0].cards[0].content[0].textVerticalAlignment == .top)
+        #expect(decoded.boards[0].cards[0].content[0].height == nil)
+    }
+
+    @Test func eachBlockAlignmentAndHeightRoundTripAndInvalidHeightIsRejected() throws {
+        let block = ContentBlock(kind: .text, text: "Aligned", textHorizontalAlignment: .right,
+            textVerticalAlignment: .bottom, height: 180)
+        let decoded = try JSONDecoder().decode(ContentBlock.self, from: JSONEncoder().encode(block))
+        #expect(decoded == block)
+        var invalid = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(block)) as? [String: Any])
+        invalid["height"] = 0
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ContentBlock.self, from: JSONSerialization.data(withJSONObject: invalid))
+        }
     }
 
     @Test func frameColorRangesUseValidatedUTF16Coordinates() throws {

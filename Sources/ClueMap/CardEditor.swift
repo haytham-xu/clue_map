@@ -417,6 +417,7 @@ private struct EditorBlockRow: View {
     let chooseMedia: (Bool) -> Void
     @State private var hovering = false
     @State private var fontExpanded = false
+    @State private var alignmentExpanded = false
     @State private var selectedTextRange = NSRange(location: 0, length: 0)
     private var isNotes: Bool { presentation == .notes }
     private var quietText: Bool { isNotes && block.kind == .text }
@@ -430,6 +431,10 @@ private struct EditorBlockRow: View {
                 }.labelsHidden().pickerStyle(.menu).fixedSize()
                     .accessibilityIdentifier("clue-map-block-type-" + block.id.uuidString)
                 Spacer()
+                ToolbarActionButton(title: L10n.text("Position"),
+                    symbol: alignmentExpanded ? "chevron.down" : "text.alignleft",
+                    identifier: "clue-map-block-position-disclosure-" + block.id.uuidString,
+                    showsTitle: false) { alignmentExpanded.toggle() }.fixedSize()
                 if block.kind == .text || block.kind == .markdown || block.kind == .code || block.kind == .link {
                     ToolbarActionButton(title: L10n.text("Font"), symbol: fontExpanded ? "chevron.down" : "chevron.right",
                         identifier: "clue-map-block-font-disclosure-" + block.id.uuidString, showsTitle: true) { fontExpanded.toggle() }.fixedSize()
@@ -441,13 +446,47 @@ private struct EditorBlockRow: View {
                 .opacity(quietText && !hovering && focusedBlockID.wrappedValue != block.id ? 0 : 1)
                 .allowsHitTesting(!quietText || hovering || focusedBlockID.wrappedValue == block.id)
             editor
+            if alignmentExpanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    FrameTextAlignmentControls(horizontal: $block.textHorizontalAlignment,
+                        vertical: $block.textVerticalAlignment,
+                        identifierPrefix: "clue-map-block-position-" + block.id.uuidString)
+                    Toggle(L10n.text("Set block height"), isOn: customHeight)
+                        .accessibilityIdentifier("clue-map-block-custom-height-" + block.id.uuidString)
+                    if block.height != nil {
+                        HStack {
+                            Text(L10n.text("Height")).font(.system(size: 12, weight: .medium))
+                            Spacer()
+                            TextField(L10n.text("Height"), value: blockHeight, format: .number.precision(.fractionLength(0)))
+                                .textFieldStyle(.roundedBorder).frame(width: 76)
+                                .accessibilityLabel(L10n.text("Block height"))
+                                .accessibilityIdentifier("clue-map-block-height-" + block.id.uuidString)
+                            Text(L10n.text("pt")).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
             if fontExpanded, block.kind == .text || block.kind == .markdown || block.kind == .code || block.kind == .link {
                 fontControls
             }
+
         }.padding(quietText ? 5 : 12)
             .background(Color.primary.opacity(quietText ? 0 : 0.025), in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color.primary.opacity(quietText ? 0 : 0.075), lineWidth: 0.7))
             .onHover { hovering = $0 }
+    }
+
+    private var customHeight: Binding<Bool> {
+        Binding(get: { block.height != nil }, set: { enabled in
+            block.height = enabled ? (block.height ?? 120) : nil
+        })
+    }
+
+    private var blockHeight: Binding<Double> {
+        Binding(get: { block.height ?? 120 }, set: { value in
+            guard value.isFinite else { return }
+            block.height = min(ContentBlock.heightRange.upperBound, max(ContentBlock.heightRange.lowerBound, value))
+        })
     }
 
     private var title: String {

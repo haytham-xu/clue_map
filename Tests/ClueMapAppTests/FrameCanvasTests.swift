@@ -5,25 +5,39 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct FrameCanvasTests {
-    @Test func globalDetailsModeShowsPanelsWithoutChangingCardDisclosureState() async throws {
+    @Test func detailsVisibilityToggleKeepsPerCardCollapseState() async throws {
         _ = NSApplication.shared
         let card = ClueCard(header: "Collapsed Card", details: [ContentBlock(kind: .text, text: "Always visible on demand")],
-            position: MapPoint(x: -120, y: -70), width: 240, height: 100)
+            position: MapPoint(x: -120, y: -70), width: 240)
         let board = ClueBoard(name: "Global Details", cards: [card])
         let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         let window = makeWindow(surface); defer { window.close() }
         func apply(_ mode: CardDetailsDisplayMode) {
             surface.apply(configuration(board, detailsMode: mode))
         }
+        func containsDisclosure(_ view: NSView) -> Bool {
+            if let button = view as? NSButton,
+               button.identifier?.rawValue == "clue-map-disclosure-" + card.id.uuidString { return true }
+            return view.subviews.contains(where: containsDisclosure)
+        }
         apply(.none); try await settle(surface)
         #expect(surface.canvas.detailsBounds[card.id] == nil)
+        #expect(!containsDisclosure(surface.canvas))
+        apply(.perCard); try await settle(surface)
+        #expect(surface.canvas.detailsBounds[card.id] == nil)
         let shell = try #require(surface.canvas.cardBounds[card.id])
-        apply(.all); try await settle(surface)
+        #expect(containsDisclosure(surface.canvas), "Enabled Details restores the per-Card disclosure control")
+        var expandedCard = card
+        expandedCard.isDetailsExpanded = true
+        let expandedBoard = ClueBoard(id: board.id, name: board.name, cards: [expandedCard])
+        surface.apply(configuration(expandedBoard, detailsMode: .perCard))
+        try await settle(surface)
         #expect(surface.canvas.detailsBounds[card.id] != nil)
         #expect(surface.canvas.cardBounds[card.id] == shell)
-        #expect(board.cards[0].isDetailsExpanded == false)
+        #expect(expandedBoard.cards[0].isDetailsExpanded)
         apply(.none); try await settle(surface)
-        #expect(surface.canvas.detailsBounds[card.id] == nil && board.cards[0].isDetailsExpanded == false)
+        #expect(surface.canvas.detailsBounds[card.id] == nil)
+        #expect(expandedBoard.cards[0].isDetailsExpanded)
     }
 
     @Test func expandedDetailsFloatAboveCardsAndShapesWithoutRaisingTheirShell() async throws {

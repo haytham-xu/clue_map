@@ -139,13 +139,14 @@ struct MarkdownBlockView: View {
     var fontSize: CGFloat = 13
     var scale: CGFloat = 1
     var textStyle: TextStyle? = nil
+    var horizontalAlignment: FrameTextHorizontalAlignment = .left
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10 * scale) {
+        VStack(alignment: stackAlignment, spacing: 10 * scale) {
             ForEach(MarkdownDocument(source: source).blocks) { block in
                 blockView(block).accessibilityIdentifier("clue-map-markdown-block-" + String(block.id))
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxWidth: .infinity, alignment: swiftAlignment)
     }
 
     @ViewBuilder private func blockView(_ block: MarkdownDocument.Block) -> some View {
@@ -174,8 +175,9 @@ struct MarkdownBlockView: View {
                 Text(verbatim: block.text).font(TextStyleResolver.swiftUIFont(codeStyle, size: max(11, fontSize - 1), scale: scale,
                     monospaced: true, sizeMultiplier: max(11, fontSize - 1) / fontSize))
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.padding(10 * scale).frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(textAlignment)
+                    .frame(maxWidth: .infinity, alignment: swiftAlignment)
+            }.padding(10 * scale).frame(maxWidth: .infinity, alignment: swiftAlignment)
                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6 * scale))
         case .rule:
             Divider().padding(.vertical, 4 * scale)
@@ -185,9 +187,22 @@ struct MarkdownBlockView: View {
     private func inline(_ value: String, size: CGFloat? = nil, weight: NSFont.Weight = .regular) -> some View {
         Text(MarkdownDocument.inline(value)).font(TextStyleResolver.swiftUIFont(textStyle, size: size ?? fontSize, weight: weight,
             scale: scale, sizeMultiplier: (size ?? fontSize) / fontSize)).lineSpacing(4 * scale)
+            .multilineTextAlignment(textAlignment)
             .foregroundStyle(TextStyleResolver.color(textStyle?.color) ?? .primary)
             .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: swiftAlignment)
+    }
+
+    private var stackAlignment: HorizontalAlignment {
+        switch horizontalAlignment { case .left: .leading; case .center: .center; case .right: .trailing }
+    }
+
+    private var swiftAlignment: Alignment {
+        switch horizontalAlignment { case .left: .leading; case .center: .center; case .right: .trailing }
+    }
+
+    private var textAlignment: TextAlignment {
+        switch horizontalAlignment { case .left: .leading; case .center: .center; case .right: .trailing }
     }
 
     private func headingSize(_ level: Int) -> CGFloat {
@@ -206,15 +221,23 @@ struct CodeBlockView: View {
     var scale: CGFloat = 1
     var textStyle: TextStyle?
     var colorRanges: [TextColorRange] = []
+    var horizontalAlignment: FrameTextHorizontalAlignment = .left
     var body: some View {
         if !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Text(TextStyleResolver.attributedText(source, ranges: colorRanges, base: textStyle?.color.map {
                 NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1)
             } ?? NSColor.labelColor))
                 .font(TextStyleResolver.swiftUIFont(textStyle, size: fontSize, scale: scale, monospaced: true))
+                .multilineTextAlignment(textAlignment)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(8 * scale)
+                .frame(maxWidth: .infinity, alignment: swiftAlignment).padding(8 * scale)
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 5 * scale))
         }
+    }
+    private var swiftAlignment: Alignment {
+        switch horizontalAlignment { case .left: .leading; case .center: .center; case .right: .trailing }
+    }
+    private var textAlignment: TextAlignment {
+        switch horizontalAlignment { case .left: .leading; case .center: .center; case .right: .trailing }
     }
 }

@@ -149,6 +149,8 @@ public struct TextColorRange: Codable, Equatable, Sendable {
 }
 
 public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
+    public static let heightRange: ClosedRange<Double> = 24...10_000
+
     public var id: UUID
     public var kind: ContentKind
     public var text: String
@@ -157,11 +159,16 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
     public var linkDisplayMode: LinkDisplayMode
     public var textStyle: TextStyle?
     public var textColorRanges: [TextColorRange]
+    public var textHorizontalAlignment: FrameTextHorizontalAlignment
+    public var textVerticalAlignment: FrameTextVerticalAlignment
+    public var height: Double?
 
     public init(
         id: UUID = UUID(), kind: ContentKind, text: String = "",
         url: String = "", assetID: String? = nil, linkDisplayMode: LinkDisplayMode = .link,
-        textStyle: TextStyle? = nil, textColorRanges: [TextColorRange] = []
+        textStyle: TextStyle? = nil, textColorRanges: [TextColorRange] = [],
+        textHorizontalAlignment: FrameTextHorizontalAlignment = .left,
+        textVerticalAlignment: FrameTextVerticalAlignment = .top, height: Double? = nil
     ) {
         self.id = id
         self.kind = kind
@@ -171,9 +178,15 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         self.linkDisplayMode = linkDisplayMode
         self.textStyle = textStyle
         self.textColorRanges = textColorRanges
+        self.textHorizontalAlignment = textHorizontalAlignment
+        self.textVerticalAlignment = textVerticalAlignment
+        self.height = height
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, text, url, assetID, linkDisplayMode, textStyle, textColorRanges }
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, text, url, assetID, linkDisplayMode, textStyle, textColorRanges
+        case textHorizontalAlignment, textVerticalAlignment, height
+    }
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -185,9 +198,17 @@ public struct ContentBlock: Identifiable, Codable, Equatable, Sendable {
         linkDisplayMode = try values.decodeIfPresent(LinkDisplayMode.self, forKey: .linkDisplayMode) ?? .link
         textStyle = try values.decodeIfPresent(TextStyle.self, forKey: .textStyle)
         textColorRanges = try values.decodeIfPresent([TextColorRange].self, forKey: .textColorRanges) ?? []
-        guard ClueCard.validColorRanges(textColorRanges, for: text) else {
-            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid text color ranges"))
+        textHorizontalAlignment = try values.decodeIfPresent(FrameTextHorizontalAlignment.self, forKey: .textHorizontalAlignment) ?? .left
+        textVerticalAlignment = try values.decodeIfPresent(FrameTextVerticalAlignment.self, forKey: .textVerticalAlignment) ?? .top
+        height = try values.decodeIfPresent(Double.self, forKey: .height)
+        guard isValid else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid content block presentation"))
         }
+    }
+
+    public var isValid: Bool {
+        (textStyle?.isValid ?? true) && ClueCard.validColorRanges(textColorRanges, for: text)
+            && (height.map { $0.isFinite && Self.heightRange.contains($0) } ?? true)
     }
 }
 
@@ -265,7 +286,7 @@ public struct ClueCard: Identifiable, Codable, Equatable, Sendable {
     public var hasValidTextStyles: Bool {
         (headerTextStyle?.isValid ?? true) && (referencesTextStyle?.isValid ?? true)
             && (content + details).allSatisfy {
-                ($0.textStyle?.isValid ?? true) && Self.validColorRanges($0.textColorRanges, for: $0.text)
+                $0.isValid
             }
     }
 
@@ -709,7 +730,7 @@ public enum WorkspaceMode: String, Codable, CaseIterable, Sendable {
 }
 
 public struct WorkspaceDocument: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion = 18
+    public static let currentSchemaVersion = 19
 
     public var schemaVersion: Int
     public var selectedBoardID: UUID?

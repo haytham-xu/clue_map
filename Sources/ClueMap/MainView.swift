@@ -309,11 +309,11 @@ struct MainView: View {
                         identifier: "clue-map-references-toggle", showsTitle: proxy.size.width >= 460) {
                             commitBoardRename(); store.toggleReferencesInspector()
                         }.frame(width: proxy.size.width >= 460 ? 88 : buttonSize, height: buttonSize)
-                    Toggle(L10n.text("Show all Details"), isOn: $store.showsAllCardDetails)
+                    Toggle(L10n.text("Show Details"), isOn: $store.detailsVisibilityEnabled)
                         .labelsHidden().toggleStyle(.switch).controlSize(.mini)
-                        .accessibilityLabel(L10n.text("Show all Details"))
-                        .accessibilityIdentifier("clue-map-show-all-details")
-                        .help(L10n.text("Show Details on every Card that has them"))
+                        .accessibilityLabel(L10n.text("Show Details"))
+                        .accessibilityIdentifier("clue-map-details-visibility-toggle")
+                        .help(L10n.text("Show or hide Card Details sections"))
                         .frame(width: 38, height: buttonSize)
                     PanelIconButton(symbol: "sidebar.right", label: store.isInspectorPinned ? "Hide inspector" : "Pin inspector",
                                     identifier: "clue-map-inspector-toggle", enabled: store.isReady) {
@@ -374,13 +374,13 @@ struct MainView: View {
                     AnyView(ClueCardView(card: card, selected: selected, assets: store.assets,
                         edit: { store.editCard(card.id) }, toggleDetails: { store.toggleDetails(card.id) },
                         openLink: store.openLink, openImage: store.openImage, linkPreviews: store.linkPreviews,
-                        detailsDisplayMode: store.showsAllCardDetails ? .all : .none))
+                        detailsDisplayMode: store.detailsVisibilityEnabled ? .perCard : .none))
                 }, newConnectionType: store.newConnectionType,
                 requestedFocusCardID: store.canvasFocusNote?.boardID == board.id ? store.canvasFocusNote?.cardID : nil,
                 requestedFocusRevision: store.canvasFocusRevision,
                 selectedFrameID: store.selectedFrameID, selectedElementIDs: store.selectedElementIDs,
                 editTrigger: .doubleClick, usesInspectorEditing: true, usesDirectEditing: true,
-                cardPreset: store.cardPreset, detailsDisplayMode: store.showsAllCardDetails ? .all : .none)
+                cardPreset: store.cardPreset, detailsDisplayMode: store.detailsVisibilityEnabled ? .perCard : .none)
             if board.cards.isEmpty && board.frames.isEmpty {
                 VStack(spacing: 16) {
                     Image(systemName: "point.3.connected.trianglepath.dotted").font(.system(size: 38, weight: .light)).foregroundStyle(MapTheme.accent.opacity(0.65))

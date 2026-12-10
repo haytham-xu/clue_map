@@ -105,8 +105,12 @@
 "Delete shape" = "Delete shape";
 "Delete text" = "Delete text";
 "Details" = "Details";
-"Show all Details" = "Show all Details";
-"Show Details on every Card that has them" = "Show Details on every Card that has them";
+"Show Details" = "Show Details";
+"Show or hide Card Details sections" = "Show or hide Card Details sections";
+"Position" = "Position";
+"Set block height" = "Set block height";
+"Block height" = "Block height";
+"pt" = "pt";
 "Convert to Card" = "Convert to Card";
 "Diamond" = "Diamond";
 "Display name (optional)" = "Display name (optional)";

@@ -558,7 +558,7 @@ final class ClueCanvasDocumentView: NSView {
                 let handle = CardDragHandleView(cardID: card.id)
                 handle.canvas = self; dragHandles[card.id] = handle; addSubview(handle)
             }
-            let includesDisclosure = detailsDisplayMode == .perCard
+            let includesDisclosure = detailsDisplayMode != .none
             let fixedHeight = ClueCardGeometry.fixedShellHeight(displayCard, includesDetailsDisclosure: includesDisclosure)
             let priorHeight = fixedHeight ?? max(ClueCardGeometry.minimumHeight(displayCard, includesDetailsDisclosure: includesDisclosure),
                 CGFloat(card.height ?? 0), cardBounds[card.id]?.height ?? 200)
@@ -589,7 +589,6 @@ final class ClueCanvasDocumentView: NSView {
         let showDetails: Bool
         switch detailsDisplayMode {
         case .perCard: showDetails = ClueCardGeometry.showsDetailsPanel(card)
-        case .all: showDetails = ClueCardGeometry.hasDetails(card)
         case .none: showDetails = false
         }
         guard showDetails else {

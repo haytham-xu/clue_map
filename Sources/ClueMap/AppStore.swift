@@ -30,8 +30,8 @@ final class AppStore: ObservableObject {
     @Published var canvasCreationKind: CanvasCreationKind {
         didSet { preferences?.set(canvasCreationKind.rawValue, forKey: CanvasCreationKind.preferenceKey) }
     }
-    @Published var showsAllCardDetails = false {
-        didSet { preferences?.set(showsAllCardDetails, forKey: Self.showAllCardDetailsPreferenceKey) }
+    @Published var detailsVisibilityEnabled = true {
+        didSet { preferences?.set(detailsVisibilityEnabled, forKey: Self.showAllCardDetailsPreferenceKey) }
     }
     @Published private(set) var framePreset = FramePresetSettings()
     @Published private(set) var cardPreset = CardPresetSettings()
@@ -222,7 +222,7 @@ final class AppStore: ObservableObject {
         canvasCreationKind = preferences?.string(forKey: CanvasCreationKind.preferenceKey)
             .flatMap(CanvasCreationKind.init(rawValue:)) ?? .card
         cardEditTrigger = preferences?.string(forKey: CardEditTrigger.preferenceKey).flatMap(CardEditTrigger.init(rawValue:)) ?? .singleClick
-        showsAllCardDetails = preferences?.bool(forKey: Self.showAllCardDetailsPreferenceKey) ?? false
+        detailsVisibilityEnabled = preferences?.object(forKey: Self.showAllCardDetailsPreferenceKey) as? Bool ?? true
         repository = WorkspaceRepository(directoryURL: directoryURL)
         let assetRepository = AssetRepository(directoryURL: directoryURL.appendingPathComponent("Assets", isDirectory: true))
         assets = assetRepository
