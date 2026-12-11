@@ -1199,13 +1199,21 @@ final class ClueCanvasDocumentView: NSView {
                     value: NSColor(srgbRed: range.color.red, green: range.color.green, blue: range.color.blue, alpha: 1),
                     range: NSRange(location: range.location, length: range.length))
             }
-            let measured = attributed.boundingRect(with: CGSize(width: max(1, target.width), height: .greatestFiniteMagnitude),
-                options: [.usesLineFragmentOrigin, .usesFontLeading]).height
+            let textStorage = NSTextStorage(attributedString: attributed)
+            let layoutManager = NSLayoutManager()
+            let textContainer = NSTextContainer(size: CGSize(width: max(1, target.width), height: .greatestFiniteMagnitude))
+            textContainer.lineFragmentPadding = 0
+            layoutManager.addTextContainer(textContainer)
+            textStorage.addLayoutManager(layoutManager)
+            layoutManager.ensureLayout(for: textContainer)
+            let measured = max(layoutManager.usedRect(for: textContainer).maxY, layoutManager.extraLineFragmentRect.maxY)
             let inset = FrameTextLayout.verticalInset(frame.textVerticalAlignment,
                 availableHeight: target.height, textHeight: measured, minimum: 0)
-            let textRect = CGRect(x: target.minX, y: target.minY + inset,
-                width: max(1, target.width), height: min(measured + 2, target.height))
-            attributed.draw(in: textRect)
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: target).addClip()
+            layoutManager.drawGlyphs(forGlyphRange: NSRange(location: 0, length: layoutManager.numberOfGlyphs),
+                at: CGPoint(x: target.minX, y: target.minY + inset))
+            NSGraphicsContext.restoreGraphicsState()
         }
     }
 

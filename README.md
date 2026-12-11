@@ -24,7 +24,7 @@ Clue Map is a local visual research and note-taking tool, not an automatic tree-
 
 ## See it in use
 
-These are actual native app captures of the included, editable [example workspace](examples/showcase/workspace.json), not mockups. All sample writing is fictional and original; the diagram is generated locally. The examples require no remote media or preview fetches.
+These are actual native app captures, not mockups. The research, workflow and notebook images use the included, editable [example workspace](examples/showcase/workspace.json); interaction captures use isolated synthetic workspaces. All sample writing is fictional and original. The examples require no remote media or preview fetches.
 
 ### Research studio: collect and connect
 
@@ -57,6 +57,14 @@ Removing the last visible Content from a titled Card in Canvas restores its natu
 Expanded Details float above canvas Cards and shapes independently of their owning Card's layer. Expanding, collapsing or interacting with Details never raises the Card itself. When expanded Details overlap, the most recently expanded panel appears on top; Details remain excluded from connection routing obstacles.
 
 ![Autosaving Card popup with Markdown editing on the left and a live Card preview on the right](docs/images/card-editor.png)
+
+### Ghosts: add connected Cards in place
+
+Hover a Card to reveal same-size **+ New Card** ghosts on each side. Click one to create a connected sibling without moving existing elements. The new Card opens for editing, and additional ghost positions remain available around the original Card.
+
+![Four directional ghosts appear around a hovered Card](docs/images/card-ghost-directions.png)
+
+![A newly created Card stays connected while more sibling ghost positions remain available](docs/images/card-ghost-siblings.png)
 
 ## Try the examples safely
 

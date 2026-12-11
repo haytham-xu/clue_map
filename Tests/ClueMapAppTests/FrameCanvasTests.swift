@@ -5,6 +5,43 @@ import Testing
 @testable import ClueMap
 
 @Suite(.serialized) @MainActor struct FrameCanvasTests {
+    @Test func frameTextRendersTheLastLineInItsAvailableHeight() async throws {
+        _ = NSApplication.shared
+        let frame = ClueFrame(position: MapPoint(x: -211.5, y: -87), width: 423, height: 174,
+            shape: .roundedRectangle,
+            text: "ls /proc/<pid>/fd          # open file descriptors\ncat /proc/<pid>/net/tcp    # TCP connections\ncat /proc/<pid>/cmdline    # command line args\nls /proc/<pid>/root/tmp    # filesystem via /proc",
+            textStyle: TextStyle(color: ConnectionColor(red: 1 / 3, green: 1 / 3, blue: 1 / 3)),
+            textHorizontalAlignment: .left, textVerticalAlignment: .top)
+        let board = ClueBoard(name: "Four Frame lines", frames: [frame])
+        let surface = ClueCanvasScrollView(frame: CGRect(x: 0, y: 0, width: 1200, height: 800))
+        let window = makeWindow(surface); defer { window.close() }
+        for alignment in FrameTextVerticalAlignment.allCases {
+            var alignedFrame = frame
+            alignedFrame.textVerticalAlignment = alignment
+            surface.apply(configuration(ClueBoard(name: board.name, frames: [alignedFrame]), selectedFrame: frame.id))
+            try await settle(surface)
+            let zoom = CGFloat(surface.canvas.cameraViewport.magnification)
+            let frameRect = CGRect(origin: surface.canvas.worldToView(CGPoint(x: frame.position.x, y: frame.position.y)),
+                size: CGSize(width: frame.width * zoom, height: frame.height * zoom))
+            let textArea = frameRect.insetBy(dx: 12 * zoom, dy: 8 * zoom)
+            let bitmap = try #require(surface.canvas.bitmapImageRepForCachingDisplay(in: textArea))
+            surface.canvas.cacheDisplay(in: textArea, to: bitmap)
+            let inkRows = (0..<bitmap.pixelsHigh).map { y in
+                (0..<bitmap.pixelsWide).filter { x in
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    return color.redComponent < 0.75 && color.greenComponent < 0.75 && color.blueComponent < 0.75
+                }.count
+            }
+            var visibleLineCount = 0
+            var inLine = false
+            for inkCount in inkRows {
+                if inkCount > 2 && !inLine { visibleLineCount += 1 }
+                inLine = inkCount > 2
+            }
+            #expect(visibleLineCount == 4, "All four lines should render with \(alignment.rawValue) vertical alignment")
+        }
+    }
+
     @Test func detailsVisibilityToggleKeepsPerCardCollapseState() async throws {
         _ = NSApplication.shared
         let card = ClueCard(header: "Collapsed Card", details: [ContentBlock(kind: .text, text: "Always visible on demand")],
